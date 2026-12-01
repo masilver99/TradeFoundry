@@ -3,7 +3,7 @@ using System.Globalization;
 namespace TradeFoundry.Core;
 
 /// <summary>
-/// The journal-wide browsing filter: an optional date period and a trade direction.
+/// The journal-wide browsing filter: an optional date period, a trade direction, and a set of instruments.
 /// A preset is stored by name and turned into dates on each request, so a remembered
 /// "This month" keeps following the calendar.
 /// </summary>
@@ -13,7 +13,11 @@ public sealed record JournalFilter
     public const string FromKey = "from";
     public const string ToKey = "to";
     public const string SideKey = "side";
-    public static readonly IReadOnlyList<string> QueryKeys = new[] { PeriodKey, FromKey, ToKey, SideKey };
+    public const string InstrumentKey = "instrument";
+    public static readonly IReadOnlyList<string> QueryKeys = new[] { PeriodKey, FromKey, ToKey, SideKey, InstrumentKey };
+
+    /// <summary>Caps how many instruments one filter can name, so a hand-written URL can't build an unbounded SQL IN list.</summary>
+    public const int MaxInstruments = 50;
 
     public static readonly IReadOnlyList<(string Value, string Label)> Periods = new[]
     {
@@ -37,13 +41,25 @@ public sealed record JournalFilter
     /// <summary>all, long or short.</summary>
     public string Side { get; init; } = "all";
 
+    /// <summary>
+    /// Instrument codes (MES, NQ…), upper-case, sorted and comma-separated; empty means every instrument.
+    /// Kept as one string so record equality (saved-filter matching) compares by value.
+    /// </summary>
+    public string Instrument { get; init; } = string.Empty;
+
+    public IReadOnlyList<string> Instruments => Instrument.Length == 0 ? Array.Empty<string>() : Instrument.Split(',');
+
     public bool HasPeriod => Period != "all" && (Period != "custom" || CustomFrom.HasValue || CustomTo.HasValue);
     public bool HasSide => Side != "all";
-    public bool IsActive => HasPeriod || HasSide;
-    public int ActiveCount => (HasPeriod ? 1 : 0) + (HasSide ? 1 : 0);
+    public bool HasInstrument => Instrument.Length > 0;
+    /// <summary>Direction or instrument: the parts that choose trades rather than dates.</summary>
+    public bool HasTradeCriteria => HasSide || HasInstrument;
+    public bool IsActive => HasPeriod || HasSide || HasInstrument;
+    public int ActiveCount => (HasPeriod ? 1 : 0) + (HasSide ? 1 : 0) + (HasInstrument ? 1 : 0);
 
     /// <summary>Reads query or cookie values. Unknown or malformed values fall back to "all"; a reversed custom range is swapped back.</summary>
-    public static JournalFilter Parse(string? period, string? from, string? to, string? side)
+    /// <param name="instrument">Comma-separated instrument codes (repeated query values arrive joined by commas).</param>
+    public static JournalFilter Parse(string? period, string? from, string? to, string? side, string? instrument = null)
     {
         var normalizedPeriod = (period ?? string.Empty).Trim().ToLowerInvariant();
         if (!Periods.Any(item => item.Value == normalizedPeriod)) normalizedPeriod = "all";
@@ -63,7 +79,21 @@ public sealed record JournalFilter
 
         var normalizedSide = (side ?? string.Empty).Trim().ToLowerInvariant();
         if (normalizedSide is not ("long" or "short")) normalizedSide = "all";
-        return new JournalFilter { Period = normalizedPeriod, CustomFrom = fromDate, CustomTo = toDate, Side = normalizedSide };
+        return new JournalFilter { Period = normalizedPeriod, CustomFrom = fromDate, CustomTo = toDate, Side = normalizedSide, Instrument = NormalizeInstruments(instrument) };
+    }
+
+    /// <summary>Upper-case, de-duplicated, sorted codes joined by commas. Blank entries are dropped.</summary>
+    public static string NormalizeInstruments(string? value)
+    {
+        var codes = (value ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(InstrumentConfiguration.NormalizeCode)
+            .Where(code => code.Length is > 0 and <= 32)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .Take(MaxInstruments)
+            .ToArray();
+        return string.Join(",", codes);
     }
 
     /// <summary>Reads a query string written by <see cref="ToQueryString"/> (a cookie or a saved filter).</summary>
@@ -72,7 +102,7 @@ public sealed record JournalFilter
         if (string.IsNullOrWhiteSpace(query)) return None;
         var values = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query);
         string? Value(string key) => values.TryGetValue(key, out var item) ? item.ToString() : null;
-        return Parse(Value(PeriodKey), Value(FromKey), Value(ToKey), Value(SideKey));
+        return Parse(Value(PeriodKey), Value(FromKey), Value(ToKey), Value(SideKey), Value(InstrumentKey));
     }
 
     public static DateOnly? ParseDate(string? value)
@@ -107,16 +137,39 @@ public sealed record JournalFilter
 
     public string SideLabel => Side switch { "long" => "Long only", "short" => "Short only", _ => "All directions" };
 
-    /// <summary>Names the filter without resolving presets to dates ("This month · Short only").</summary>
+    /// <summary>"MES", "MES, MNQ", or "MES +3" once the list gets long.</summary>
+    public string InstrumentLabel
+    {
+        get
+        {
+            var codes = Instruments;
+            return codes.Count switch
+            {
+                0 => "All instruments",
+                <= 3 => string.Join(", ", codes),
+                _ => $"{codes[0]}, {codes[1]} +{codes.Count - 2}"
+            };
+        }
+    }
+
+    /// <summary>Direction and instrument together ("Short only · MES"), leaving out whichever is unset.</summary>
+    public string TradeCriteriaLabel => string.Join(" · ", new[] { HasSide ? SideLabel : null, HasInstrument ? InstrumentLabel : null }.Where(part => part is not null));
+
+    /// <summary>Names the filter without resolving presets to dates ("This month · Short only · MES").</summary>
     public string Describe()
     {
         var period = !HasPeriod ? "All dates"
             : Period == "custom" ? JournalFilterScope.RangeText(CustomFrom, CustomTo)
             : Periods.First(item => item.Value == Period).Label;
-        return $"{period} · {SideLabel}";
+        return HasInstrument ? $"{period} · {SideLabel} · {InstrumentLabel}" : $"{period} · {SideLabel}";
     }
 
     public bool MatchesSide(Trade trade) => !HasSide || trade.Direction.Equals(Side, StringComparison.OrdinalIgnoreCase);
+
+    public bool MatchesInstrument(Trade trade) => !HasInstrument || Instruments.Contains(InstrumentConfiguration.NormalizeCode(trade.Instrument), StringComparer.Ordinal);
+
+    /// <summary>Direction and instrument, ignoring dates.</summary>
+    public bool MatchesTrade(Trade trade) => MatchesSide(trade) && MatchesInstrument(trade);
 
     public bool MatchesDate(DateOnly date, DateOnly today)
     {
@@ -139,6 +192,7 @@ public sealed record JournalFilter
         if (Period == "custom" && CustomFrom.HasValue) values[FromKey] = CustomFrom.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (Period == "custom" && CustomTo.HasValue) values[ToKey] = CustomTo.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (Side != "all") values[SideKey] = Side;
+        if (HasInstrument) values[InstrumentKey] = Instrument;
         return values;
     }
 
@@ -172,10 +226,11 @@ public sealed class JournalFilterScope
     public bool IsActive => Filter.IsActive;
     public bool HasDateBounds => From.HasValue || To.HasValue;
     public string? Side => Filter.HasSide ? Filter.Side : null;
+    public IReadOnlyList<string> Instruments => Filter.Instruments;
 
     public bool IncludesDate(DateOnly date) => (!From.HasValue || date >= From.Value) && (!To.HasValue || date <= To.Value);
 
-    public bool Includes(Trade trade) => Filter.MatchesSide(trade) && IncludesDate(JournalFilter.TradeDate(trade, _timeZone));
+    public bool Includes(Trade trade) => Filter.MatchesTrade(trade) && IncludesDate(JournalFilter.TradeDate(trade, _timeZone));
 
     public IReadOnlyList<Trade> Apply(IEnumerable<Trade> trades) => IsActive ? trades.Where(Includes).ToArray() : trades as IReadOnlyList<Trade> ?? trades.ToArray();
 
@@ -214,8 +269,10 @@ public sealed class JournalFilterScope
     }
 
     public string SideLabel => Filter.SideLabel;
+    public string InstrumentLabel => Filter.InstrumentLabel;
+    public string TradeCriteriaLabel => Filter.TradeCriteriaLabel;
 
-    public string Summary => $"{PeriodLabel} · {SideLabel}";
+    public string Summary => Filter.HasInstrument ? $"{PeriodLabel} · {SideLabel} · {InstrumentLabel}" : $"{PeriodLabel} · {SideLabel}";
 
     public static string RangeText(DateOnly? from, DateOnly? to)
     {

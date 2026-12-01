@@ -32,6 +32,9 @@
     var savedError = TempData[JournalFiltersModel.ErrorKey] as string;
     var filtersUrl = $"/journal/{Model.JournalId:D}/filters";
     var returnUrl = Context.Request.PathBase + Context.Request.Path + Context.Request.QueryString;
+    // Instruments traded in this journal, plus any a saved or linked filter names that has no trades yet, so they can be unchecked.
+    var instruments = Database.GetTradeInstruments(Model.JournalId).Union(filter.Instruments).Order(StringComparer.Ordinal).ToArray();
+    var showInstruments = filter.HasInstrument || instruments.Length > 1;
 }
 <form class="tf-filter-bar @((Model.DatesOnly ? filter.HasPeriod : filter.IsActive) ? "is-active" : null)" method="get" action="@(Context.Request.PathBase + Context.Request.Path)"
       data-journal-filter data-filter-query="@filter.ToQueryString()" data-filter-from-url="@(Model.FromUrl ? "true" : "false")" aria-label="Journal filter">
@@ -65,11 +68,15 @@
     </div>
     @if (Model.DatesOnly)
     {
-        @* Direction is kept for the other pages but has nothing to filter here. *@
+        @* Direction and instruments are kept for the other pages but have nothing to filter here. *@
         <input type="hidden" name="@JournalFilter.SideKey" value="@filter.Side" />
-        @if (filter.HasSide)
+        @if (filter.HasInstrument)
         {
-            <span class="tf-filter-dates" title="Deposits, withdrawals, and expenses have no direction.">@scope.SideLabel doesn't apply here</span>
+            <input type="hidden" name="@JournalFilter.InstrumentKey" value="@filter.Instrument" />
+        }
+        @if (filter.HasTradeCriteria)
+        {
+            <span class="tf-filter-dates" title="Deposits, withdrawals, and expenses have no direction or instrument.">@scope.TradeCriteriaLabel doesn't apply here</span>
         }
     }
     else
@@ -81,10 +88,35 @@
             <label class="btn btn-sm" for="tf-filter-side-@value">@label</label>
         }
     </div>
+    @if (showInstruments)
+    {
+        <details class="tf-filter-instrument" data-filter-instrument>
+            <summary class="btn btn-sm @(filter.HasInstrument ? "is-current" : null)" title="Instruments: @filter.InstrumentLabel">
+                <span class="tf-filter-saved-label">@filter.InstrumentLabel</span>
+            </summary>
+            <div class="tf-filter-saved-menu tf-filter-instrument-menu" role="group" aria-label="Instruments">
+                <ul class="tf-filter-instrument-list">
+                    @foreach (var code in instruments)
+                    {
+                        <li>
+                            <label>
+                                <input type="checkbox" class="form-check-input" name="@JournalFilter.InstrumentKey" value="@code" checked="@filter.Instruments.Contains(code)" data-filter-instrument-option />
+                                <span>@code</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+                <div class="tf-filter-instrument-actions">
+                    <button type="button" class="btn btn-sm btn-link" data-filter-instrument-all>All instruments</button>
+                    <button type="submit" class="btn btn-sm btn-primary" data-filter-instrument-apply>Apply</button>
+                </div>
+            </div>
+        </details>
+    }
     }
     @if (Model.DatesOnly ? filter.HasPeriod : filter.IsActive)
     {
-        <a class="tf-filter-clear" href="@JournalFilterRequest.ClearUrl(Context.Request, Model.DatesOnly ? filter.Side : null)" data-filter-clear>@(Model.DatesOnly ? "Clear dates" : "Clear filter")</a>
+        <a class="tf-filter-clear" href="@(Model.DatesOnly ? JournalFilterRequest.ClearDatesUrl(Context.Request, filter) : JournalFilterRequest.ClearUrl(Context.Request))" data-filter-clear>@(Model.DatesOnly ? "Clear dates" : "Clear filter")</a>
     }
     <noscript><button type="submit" class="btn btn-sm btn-outline-secondary">Apply</button></noscript>
     @if (savedMessage is not null)
@@ -140,7 +172,7 @@
                 }
                 else
                 {
-                    <small>Choose dates or a direction, then save it here to come back to it later.</small>
+                    <small>Choose dates, a direction, or instruments, then save it here to come back to it later.</small>
                 }
             </div>
         </div>

@@ -67,9 +67,9 @@
 
 <p class="tf-tag-coverage">
     @report.Tagged.Count of @report.TotalCount completed @Model.Noun tagged · risk data on @TagReportModel.Percent(report.Tagged.RiskCoverage) of them
-    @if (Model.Filter.Filter.HasSide)
+    @if (Model.Filter.Filter.HasTradeCriteria)
     {
-        <span>· @Model.Filter.SideLabel: P&amp;L counts only those trades</span>
+        <span>· @Model.Filter.TradeCriteriaLabel: P&amp;L counts only those trades</span>
     }
 </p>
 

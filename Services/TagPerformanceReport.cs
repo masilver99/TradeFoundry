@@ -99,8 +99,8 @@ public sealed class TagPerformanceReport
     public static TagPerformanceReport Load(TradeFoundryDb database, Journal journal, JournalFilterScope scope, TagTarget target, string? metric)
     {
         // History stays whole so "since the tag was first used" doesn't move with the date filter.
-        // Direction applies throughout: a short-only day's P&L is its short trades.
-        var trades = database.GetAllTrades(journal.Id).Where(scope.Filter.MatchesSide).ToArray();
+        // Direction and instrument apply throughout: a short-only day's P&L is its short trades.
+        var trades = database.GetAllTrades(journal.Id).Where(scope.Filter.MatchesTrade).ToArray();
         var observations = Observe(target, trades, database.GetTradeReviewAnnotations(journal.Id), database.GetTradeTags(journal.Id), database.GetDayTags(journal.Id), journal.TimeZone);
         return Create(database.GetTagCatalog(journal.Id), target, observations, scope, metric);
     }

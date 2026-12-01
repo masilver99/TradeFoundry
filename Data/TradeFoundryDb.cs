@@ -3409,7 +3409,7 @@ public sealed partial class TradeFoundryDb
 
     private const string TradeDateSql = "(CASE WHEN t.status = 'closed' AND t.exit_utc IS NOT NULL THEN t.exit_utc ELSE t.entry_utc END)";
 
-    /// <summary>SQL for the journal filter: the trade's review timestamp inside the half-open UTC window, plus direction.</summary>
+    /// <summary>SQL for the journal filter: the trade's review timestamp inside the half-open UTC window, plus direction and instruments.</summary>
     private static string TradeScopeSql(JournalFilterScope? scope)
     {
         if (scope is null || !scope.IsActive) return string.Empty;
@@ -3417,6 +3417,7 @@ public sealed partial class TradeFoundryDb
         if (scope.StartUtc.HasValue) sql += $" AND {TradeDateSql} >= $filterStart";
         if (scope.EndUtcExclusive.HasValue) sql += $" AND {TradeDateSql} < $filterEnd";
         if (scope.Side is not null) sql += " AND t.direction = $filterSide COLLATE NOCASE";
+        if (scope.Instruments.Count > 0) sql += $" AND UPPER(TRIM(t.instrument)) IN ({string.Join(", ", scope.Instruments.Select((_, index) => $"$filterInstrument{index}"))})";
         return sql;
     }
 
@@ -3426,6 +3427,20 @@ public sealed partial class TradeFoundryDb
         if (scope.StartUtc.HasValue) command.Parameters.AddWithValue("$filterStart", scope.StartUtc.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
         if (scope.EndUtcExclusive.HasValue) command.Parameters.AddWithValue("$filterEnd", scope.EndUtcExclusive.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
         if (scope.Side is not null) command.Parameters.AddWithValue("$filterSide", scope.Side);
+        for (var index = 0; index < scope.Instruments.Count; index++) command.Parameters.AddWithValue($"$filterInstrument{index}", scope.Instruments[index]);
+    }
+
+    /// <summary>The instrument codes this journal has trades in, for the journal filter's instrument picker.</summary>
+    public IReadOnlyList<string> GetTradeInstruments(Guid journalId)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT DISTINCT UPPER(TRIM(instrument)) FROM trades WHERE journal_id = $journal AND TRIM(instrument) <> '' ORDER BY 1";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        using var reader = command.ExecuteReader();
+        var instruments = new List<string>();
+        while (reader.Read()) instruments.Add(reader.GetString(0));
+        return instruments;
     }
 
     private static void AddTradeFilter(List<string> filters, SqliteCommand command, TradeQuery query)

@@ -3,7 +3,7 @@ using TradeFoundry.Core;
 namespace TradeFoundry.Services;
 
 /// <summary>What the layout needs to draw the journal filter bar for this request.</summary>
-/// <param name="DatesOnly">The page applies the date range but not direction (account and expenses).</param>
+/// <param name="DatesOnly">The page applies the date range but not direction or instruments (account and expenses).</param>
 public sealed record JournalFilterContext(Guid JournalId, JournalFilterScope Scope, bool AppliesToPage, bool FromUrl, bool DatesOnly = false);
 
 /// <summary>
@@ -63,9 +63,11 @@ public static class JournalFilterRequest
     }
 
     /// <summary>The current page with the filter cleared (explicitly, so the remembered filter is forgotten too).</summary>
-    /// <param name="keepSide">Keep this direction (a dates-only page clears just its dates).</param>
-    public static string ClearUrl(HttpRequest request, string? keepSide = null) =>
-        ApplyUrl(request, JournalFilter.Parse("all", null, null, keepSide));
+    public static string ClearUrl(HttpRequest request) => ApplyUrl(request, JournalFilter.None);
+
+    /// <summary>The current page with only the dates cleared, keeping direction and instruments (for dates-only pages).</summary>
+    public static string ClearDatesUrl(HttpRequest request, JournalFilter filter) =>
+        ApplyUrl(request, filter with { Period = "all", CustomFrom = null, CustomTo = null });
 
     /// <summary>
     /// The current page showing <paramref name="filter"/>. Period and direction are always written,
@@ -78,6 +80,8 @@ public static class JournalFilterRequest
         if (values.TryGetValue(JournalFilter.FromKey, out var from)) filterValues.Add(new(JournalFilter.FromKey, from));
         if (values.TryGetValue(JournalFilter.ToKey, out var to)) filterValues.Add(new(JournalFilter.ToKey, to));
         filterValues.Add(new(JournalFilter.SideKey, filter.Side));
+        // Period and direction already mark the link as explicit, so no instrument simply means all of them.
+        if (filter.HasInstrument) filterValues.Add(new(JournalFilter.InstrumentKey, filter.Instrument));
         return Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(request.PathBase + request.Path,
             PreservedQuery(request).Select(item => new KeyValuePair<string, string?>(item.Key, item.Value)).Concat(filterValues));
     }
@@ -86,7 +90,7 @@ public static class JournalFilterRequest
     {
         var query = context.Request.Query;
         if (!cookieOnly && JournalFilter.QueryKeys.Any(query.ContainsKey))
-            return (JournalFilter.Parse(query[JournalFilter.PeriodKey], query[JournalFilter.FromKey], query[JournalFilter.ToKey], query[JournalFilter.SideKey]), true);
+            return (JournalFilter.Parse(query[JournalFilter.PeriodKey], query[JournalFilter.FromKey], query[JournalFilter.ToKey], query[JournalFilter.SideKey], query[JournalFilter.InstrumentKey]), true);
 
         if (context.Request.Cookies.TryGetValue(CookieName(journalId), out var stored) && !string.IsNullOrWhiteSpace(stored))
             return (JournalFilter.FromQueryString(stored), false);

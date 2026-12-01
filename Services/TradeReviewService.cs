@@ -41,7 +41,7 @@ public sealed class TradeReviewService
 
     /// <summary>
     /// One review day. With a journal filter, previous/next only step between days that have matching trades,
-    /// and trades in the other direction are left out (counted in <see cref="DailyReviewModel.HiddenTradeCount"/>)
+    /// and trades in the other direction or another instrument are left out (counted in <see cref="DailyReviewModel.HiddenTradeCount"/>)
     /// unless <paramref name="showHidden"/> is set or <paramref name="focusReviewKey"/> names one of them.
     /// </summary>
     public DailyReviewModel GetDay(Guid journalId, DateOnly date, JournalFilterScope? scope, bool showHidden = false, string? focusReviewKey = null)
@@ -54,15 +54,15 @@ public sealed class TradeReviewService
         var completed = summary?.CompletedTrades ?? Array.Empty<Trade>();
         var open = summary?.OpenTrades ?? Array.Empty<Trade>();
         var hiddenCount = 0;
-        if (scope is { Filter.HasSide: true })
+        if (scope is { Filter.HasTradeCriteria: true })
         {
-            var hidden = completed.Concat(open).Where(trade => !scope.Filter.MatchesSide(trade)).ToArray();
+            var hidden = completed.Concat(open).Where(trade => !scope.Filter.MatchesTrade(trade)).ToArray();
             hiddenCount = hidden.Length;
             if (focusReviewKey is not null && hidden.Any(trade => trade.ReviewKey == focusReviewKey)) showHidden = true;
             if (!showHidden && hiddenCount > 0)
             {
-                completed = completed.Where(scope.Filter.MatchesSide).ToArray();
-                open = open.Where(scope.Filter.MatchesSide).ToArray();
+                completed = completed.Where(scope.Filter.MatchesTrade).ToArray();
+                open = open.Where(scope.Filter.MatchesTrade).ToArray();
             }
         }
         var annotations = _database.GetTradeReviewAnnotations(journalId);

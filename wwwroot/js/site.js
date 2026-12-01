@@ -1799,6 +1799,31 @@ function initializeJournalFilter() {
     }
   });
 
+  // Instrument menu: tick several, then Apply (or just click away); "All instruments" clears and applies at once.
+  const instrument = form.querySelector("[data-filter-instrument]");
+  if (instrument) {
+    const options = [...instrument.querySelectorAll("[data-filter-instrument-option]")];
+    const chosen = () => options.filter(option => option.checked).map(option => option.value).join(",");
+    const initial = chosen();
+    const close = () => {
+      instrument.open = false;
+      if (chosen() !== initial) submit();
+    };
+    instrument.querySelector("[data-filter-instrument-all]")?.addEventListener("click", () => {
+      options.forEach(option => { option.checked = false; });
+      close();
+    });
+    document.addEventListener("click", event => {
+      if (instrument.open && !instrument.contains(event.target)) close();
+    });
+    instrument.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !instrument.open) return;
+      options.forEach(option => { option.checked = option.defaultChecked; });
+      instrument.open = false;
+      instrument.querySelector("summary")?.focus();
+    });
+  }
+
   // Saved filters menu: closes on Escape or a click elsewhere, and opens with the name box ready when saving.
   const saved = form.querySelector("[data-filter-saved]");
   if (saved) {

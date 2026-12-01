@@ -84,6 +84,73 @@ public sealed class JournalFilterTests
     }
 
     [Fact]
+    public void Instrument_filter_normalizes_round_trips_and_describes_itself()
+    {
+        var filter = JournalFilter.Parse(null, null, null, null, " mnq, MES,,mnq ");
+        Assert.Equal("MES,MNQ", filter.Instrument);
+        Assert.Equal(new[] { "MES", "MNQ" }, filter.Instruments);
+        Assert.True(filter.IsActive);
+        Assert.Equal(1, filter.ActiveCount);
+        Assert.Equal("All dates · All directions · MES, MNQ", filter.Describe());
+        Assert.Equal("MES, MNQ", filter.TradeCriteriaLabel);
+        Assert.Equal(filter, JournalFilter.FromQueryString(filter.ToQueryString()));
+        Assert.Equal(JournalFilter.Parse("this-month", null, null, "short", "MNQ,MES"), JournalFilter.Parse("this-month", null, null, "short", "mes,mnq"));
+        Assert.Equal("Short only · ES, MES +2", JournalFilter.Parse(null, null, null, "short", "NQ,ES,MNQ,MES").TradeCriteriaLabel);
+        Assert.False(JournalFilter.Parse(null, null, null, null, " , ").IsActive);
+        Assert.Equal(JournalFilter.MaxInstruments, JournalFilter.Parse(null, null, null, null, string.Join(",", Enumerable.Range(0, 80).Select(i => $"X{i}"))).Instruments.Count);
+    }
+
+    [Fact]
+    public void Database_and_in_memory_filters_agree_on_instruments()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var (database, journal) = CreateFixture(directory);
+            Assert.Equal(new[] { "MES", "MNQ" }, database.GetTradeInstruments(journal.Id));
+
+            AssertFilter(database, journal, JournalFilter.Parse(null, null, null, null, "MNQ"), expectedCount: 1, expectedNet: -5m);
+            AssertFilter(database, journal, JournalFilter.Parse(null, null, null, null, "mes"), expectedCount: 4, expectedNet: 25m, expectedOpen: 1);
+            AssertFilter(database, journal, JournalFilter.Parse(null, null, null, null, "MES,MNQ"), expectedCount: 5, expectedNet: 20m, expectedOpen: 1);
+            AssertFilter(database, journal, JournalFilter.Parse(null, null, null, "short", "MNQ"), expectedCount: 0, expectedNet: 0m);
+            AssertFilter(database, journal, JournalFilter.Parse("custom", "2026-11-01", "2026-11-03", "long", "MES"), expectedCount: 1, expectedNet: 5m);
+            AssertFilter(database, journal, JournalFilter.Parse(null, null, null, null, "CL"), expectedCount: 0, expectedNet: 0m);
+
+            // Review hides the day's other instruments the same way it hides the other direction.
+            var reviews = new TradeReviewService(database);
+            var mesOnly = JournalFilter.Parse(null, null, null, null, "MES").Scope(NewYork);
+            var nov2 = reviews.GetDay(journal.Id, new DateOnly(2026, 11, 2), mesOnly);
+            Assert.Empty(nov2.CompletedTrades);
+            Assert.Equal(1, nov2.HiddenTradeCount);
+            Assert.Equal(new DateOnly(2026, 11, 3), reviews.GetDay(journal.Id, new DateOnly(2026, 11, 1), mesOnly).NextDate);
+
+            var saved = database.SaveFilter(journal.Id, "Micros NQ", JournalFilter.Parse(null, null, null, null, "MNQ"));
+            Assert.Equal("MNQ", database.GetSavedFilters(journal.Id).Single(item => item.Id == saved.Id).Filter.Instrument);
+        }
+        finally { DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public void Url_instruments_from_repeated_or_comma_values_are_read_and_written()
+    {
+        var journal = new Journal { Id = Guid.NewGuid(), TimeZone = NewYork };
+        var repeated = new DefaultHttpContext();
+        repeated.Request.QueryString = new QueryString("?period=all&side=all&instrument=mnq&instrument=MES");
+        Assert.Equal("MES,MNQ", JournalFilterRequest.Resolve(repeated, journal).Filter.Instrument);
+
+        var alone = new DefaultHttpContext();
+        alone.Request.QueryString = new QueryString("?instrument=MES");
+        Assert.Equal("MES", JournalFilterRequest.Resolve(alone, journal).Filter.Instrument);
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/journal/x/trades";
+        context.Request.QueryString = new QueryString("?instrument=MES&side=long");
+        Assert.Equal("/journal/x/trades?period=all&side=long&instrument=MES,MNQ", JournalFilterRequest.ApplyUrl(context.Request, JournalFilter.Parse(null, null, null, "long", "MNQ,MES")));
+        Assert.Equal("/journal/x/trades?period=all&side=all", JournalFilterRequest.ClearUrl(context.Request));
+        Assert.Equal("/journal/x/trades?period=all&side=long&instrument=MES", JournalFilterRequest.ClearDatesUrl(context.Request, JournalFilter.Parse("this-year", null, null, "long", "MES")));
+    }
+
+    [Fact]
     public void Review_navigation_stays_inside_the_filter_and_collapses_the_other_direction()
     {
         var directory = NewDirectory();
@@ -202,7 +269,7 @@ public sealed class JournalFilterTests
         Assert.Equal("/journal/x/trades?symbol=MES&period=last-month&side=all", JournalFilterRequest.ApplyUrl(context.Request, JournalFilter.Parse("last-month", null, null, null)));
         Assert.Equal("/journal/x/trades?symbol=MES&period=custom&from=2026-10-01&to=2026-10-31&side=short",
             JournalFilterRequest.ApplyUrl(context.Request, JournalFilter.Parse("custom", "2026-10-01", "2026-10-31", "short")));
-        Assert.Equal("/journal/x/trades?symbol=MES&period=all&side=long", JournalFilterRequest.ClearUrl(context.Request, "long"));
+        Assert.Equal("/journal/x/trades?symbol=MES&period=all&side=long", JournalFilterRequest.ClearDatesUrl(context.Request, JournalFilter.Parse("this-month", null, null, "long")));
     }
 
     private static void AssertFilter(TradeFoundryDb database, Journal journal, JournalFilter filter, int expectedCount, decimal expectedNet, int expectedOpen = 0)
@@ -228,19 +295,19 @@ public sealed class JournalFilterTests
         var journal = database.CreateJournal("Live", "live", string.Empty, NewYork, "USD", "flat_to_flat");
         var parsed = new ParsedImport { SourceType = TradeFoundryConstants.SierraFills, SourceApplication = TradeFoundryConstants.SierraChart };
         var row = 0;
-        void Fill(string side, decimal price, DateTimeOffset at) => parsed.Records.Add(FillRecord($"fill-{++row}", side, price, at, row));
+        void Fill(string side, decimal price, DateTimeOffset at, string instrument = "MES") => parsed.Records.Add(FillRecord($"fill-{++row}", side, price, at, row, instrument));
         static DateTimeOffset Utc(int month, int day, int hour, int minute = 0, int second = 0) => new(2026, month, day, hour, minute, second, TimeSpan.Zero);
 
         Fill("Buy", 5000m, Utc(10, 30, 14)); Fill("Sell", 5002m, Utc(10, 30, 15));               // Long +10, Oct 30
         Fill("Sell", 5005m, Utc(10, 31, 19)); Fill("Buy", 5003m, Utc(11, 1, 15));                // Short +10, overnight, exits Nov 1 (after the DST change)
-        Fill("Buy", 5000m, Utc(11, 2, 15)); Fill("Sell", 4999m, Utc(11, 2, 16));                 // Long -5, Nov 2
+        Fill("Buy", 5000m, Utc(11, 2, 15), "MNQ"); Fill("Sell", 4999m, Utc(11, 2, 16), "MNQ");   // Long -5, Nov 2, the only MNQ trade
         Fill("Buy", 5000m, Utc(11, 4, 4)); Fill("Sell", 5001m, Utc(11, 4, 4, 59, 30));           // Long +5, Nov 3 23:59 local
         Fill("Sell", 5000m, Utc(11, 5, 15));                                                      // Open short, Nov 5
         database.CommitImport(journal.Id, "fixture.txt", parsed, "flat_to_flat", "source");
         return (database, database.GetJournal(journal.Id)!);
     }
 
-    private static ParsedRecord FillRecord(string sourceKey, string side, decimal price, DateTimeOffset timestamp, int row) => new()
+    private static ParsedRecord FillRecord(string sourceKey, string side, decimal price, DateTimeOffset timestamp, int row, string instrument) => new()
     {
         SourceType = TradeFoundryConstants.SierraFills,
         SourceKey = sourceKey,
@@ -249,7 +316,7 @@ public sealed class JournalFilterTests
         Fill = new FillDraft
         {
             SourceType = TradeFoundryConstants.SierraFills, SourceKey = sourceKey, EventUtc = timestamp,
-            SourceTimeText = timestamp.ToString("O"), Symbol = "MESZ26", Instrument = "MES", Account = "SIM",
+            SourceTimeText = timestamp.ToString("O"), Symbol = $"{instrument}Z26", Instrument = instrument, Account = "SIM",
             Side = side, Quantity = 1, Price = price, Fees = 0m, RowNumber = row, PointValue = 5m, TickSize = .25m
         }
     };

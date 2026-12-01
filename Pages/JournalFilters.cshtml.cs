@@ -18,12 +18,12 @@ public sealed class JournalFiltersModel(TradeFoundryDb database) : PageModel
 
     public IActionResult OnGet() => Redirect($"/journal/{JournalId:D}/overview");
 
-    public IActionResult OnPostSave(string? name, string? period, string? from, string? to, string? side, string? returnUrl)
+    public IActionResult OnPostSave(string? name, string? period, string? from, string? to, string? side, string[]? instrument, string? returnUrl)
     {
         if (database.GetJournal(JournalId) is null) return NotFound();
         try
         {
-            var saved = database.SaveFilter(JournalId, name ?? string.Empty, JournalFilter.Parse(period, from, to, side));
+            var saved = database.SaveFilter(JournalId, name ?? string.Empty, JournalFilter.Parse(period, from, to, side, instrument is null ? null : string.Join(",", instrument)));
             TempData[MessageKey] = $"Saved “{saved.Name}”.";
         }
         catch (InvalidOperationException exception)

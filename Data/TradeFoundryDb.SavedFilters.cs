@@ -40,7 +40,7 @@ public sealed partial class TradeFoundryDb
         name = string.Join(' ', (name ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         if (name.Length == 0) throw new InvalidOperationException("Enter a name for the filter.");
         if (name.Length > SavedFilterNameMaxLength) throw new InvalidOperationException($"Keep the name to {SavedFilterNameMaxLength} characters or fewer.");
-        if (!filter.IsActive) throw new InvalidOperationException("Choose dates or a direction before saving a filter.");
+        if (!filter.IsActive) throw new InvalidOperationException("Choose dates, a direction, or an instrument before saving a filter.");
 
         var normalized = name.ToUpperInvariant();
         var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);

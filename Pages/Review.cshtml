@@ -81,8 +81,9 @@ else
 <button type="button" class="btn btn-outline-secondary tf-review-shortcuts-button" data-review-shortcuts title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button></header>
     @if (Model.FilterScope is { IsActive: true } filterScope && (Model.Day.OutsideFilterDates || Model.Day.HiddenTradeCount > 0))
     {
-        var hiddenSide = filterScope.Filter.Side == "long" ? "short" : "long";
-        var hiddenNoun = $"{Model.Day.HiddenTradeCount} {hiddenSide} trade{(Model.Day.HiddenTradeCount == 1 ? string.Empty : "s")}";
+        // With direction alone the hidden trades are all the other direction, so say which; with instruments they can be either.
+        var hiddenSide = filterScope.Filter.HasInstrument ? null : filterScope.Filter.Side == "long" ? "short " : "long ";
+        var hiddenNoun = $"{Model.Day.HiddenTradeCount} {hiddenSide}trade{(Model.Day.HiddenTradeCount == 1 ? string.Empty : "s")}";
         <div class="tf-filter-notice" role="status" data-review-filter-notice>
             @if (Model.Day.OutsideFilterDates)
             {
@@ -90,12 +91,12 @@ else
             }
             @if (Model.Day.HiddenTradeCount > 0 && !Model.Day.ShowingHiddenTrades)
             {
-                <span>@hiddenNoun hidden by the <strong>@filterScope.SideLabel</strong> filter.</span>
+                <span>@hiddenNoun hidden by the <strong>@filterScope.TradeCriteriaLabel</strong> filter.</span>
                 <a href="@TradeFoundry.Services.JournalFilterRequest.UrlWith(Model.Request, ("showHidden", "true"))">Show</a>
             }
             else if (Model.Day.ShowingHiddenTrades)
             {
-                <span>Showing @hiddenNoun outside the <strong>@filterScope.SideLabel</strong> filter.</span>
+                <span>Showing @hiddenNoun outside the <strong>@filterScope.TradeCriteriaLabel</strong> filter.</span>
                 <a href="@TradeFoundry.Services.JournalFilterRequest.UrlWith(Model.Request, ("showHidden", null), ("focus", null))">Hide</a>
             }
             <a href="@TradeFoundry.Services.JournalFilterRequest.ClearUrl(Model.Request)">Clear filter</a>

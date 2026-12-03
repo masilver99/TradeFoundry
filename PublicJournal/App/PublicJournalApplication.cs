@@ -96,7 +96,9 @@ public static class PublicJournalApplication
             .Distinct();
         const string google = "https://*.googletagmanager.com";
         const string analytics = "https://*.google-analytics.com https://*.analytics.google.com";
-        return $"default-src 'self'; img-src 'self' {analytics} {google}; connect-src 'self' {analytics} {google}; {style}; "
+        // With Google Signals on, gtag also sends hits to www.google.com/g/collect and doubleclick.
+        const string signals = "https://*.g.doubleclick.net https://*.google.com";
+        return $"default-src 'self'; img-src 'self' {analytics} {google} {signals}; connect-src 'self' {analytics} {google} {signals}; {style}; "
             + $"script-src 'self' {google}{string.Concat(hashes)}; {tail}";
     }
 

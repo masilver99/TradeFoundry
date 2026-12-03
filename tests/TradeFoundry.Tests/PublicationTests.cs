@@ -612,7 +612,7 @@ public sealed class PublicationTests
         // Browsers hash the parsed text, in which the HTML parser has folded CRLF into LF.
         var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(inline.Replace("\r\n", "\n"))));
         Assert.Contains($"script-src 'self' https://*.googletagmanager.com 'sha256-{hash}';", csp);
-        Assert.Contains("connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com;", csp);
+        Assert.Contains("connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.g.doubleclick.net https://*.google.com;", csp);
         Assert.DoesNotContain("unsafe-inline", csp);
         Assert.Equal(PublicJournalApplication.ContentSecurityPolicy(), string.Join(";", (await visitor.GetAsync("/publication.css")).Headers.GetValues("Content-Security-Policy")));
     }

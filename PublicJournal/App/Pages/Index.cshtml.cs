@@ -20,6 +20,8 @@ public sealed class IndexModel(PublicationStore store) : PageModel
         // A newer publication replaced the paging snapshot: keep the reader on the same day or page instead of dropping them on the home page.
         if (snapshot.HasValue && snapshot != current.Status.SnapshotId)
             return Redirect(date is { } day ? "/?date=" + Iso(day) : before is { } cursor ? "/?before=" + Iso(cursor) : "/");
+        if (!string.IsNullOrWhiteSpace(current.Snapshot.GoogleTagScript))
+            Response.Headers.ContentSecurityPolicy = PublicJournalApplication.ContentSecurityPolicy(current.Snapshot.GoogleTagScript);
         Document = PublicationPresentation.Document(current.Snapshot, current.Status.PublishedUtc,
             id => $"/images/{current.Snapshot.SnapshotId:D}/{id}", "/", "/publication.css", before, date,
             siteUrl: PublicJournalApplication.SiteUrl(Request));

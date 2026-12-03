@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TradeFoundry.Publishing;
 
 namespace TradeFoundry.PublicJournal;
@@ -23,8 +24,7 @@ public static class PublicJournalApplication
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
-            // The pinned Lightweight Charts 5.2.0 attribution logo injects this exact stylesheet.
-            context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self'; style-src 'self' 'sha256-3pRED1tOXas1FXFoPb9TGCjmYe9XQsmO9OV23khV2nY='; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+            context.Response.Headers.ContentSecurityPolicy = ContentSecurityPolicy();
             if (context.Request.Path.StartsWithSegments("/api"))
             {
                 var authorization = context.Request.Headers.Authorization.ToString();
@@ -73,6 +73,31 @@ public static class PublicJournalApplication
             store.Image(snapshotId, imageId) is { } image ? Results.File(image.Content, image.ContentType) : Results.NotFound());
         app.MapRazorPages();
         return app;
+    }
+
+    private static readonly Regex InlineScript = new(@"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script\s*>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// The reader's CSP. With no Google tag it is fully self-contained. A published Google tag adds Google's documented GA4 hosts
+    /// and the SHA-256 of each inline script in the snippet, so only the exact pasted code may run inline.
+    /// </summary>
+    public static string ContentSecurityPolicy(string? googleTagScript = null)
+    {
+        // The pinned Lightweight Charts 5.2.0 attribution logo injects this exact stylesheet.
+        const string style = "style-src 'self' 'sha256-3pRED1tOXas1FXFoPb9TGCjmYe9XQsmO9OV23khV2nY='";
+        const string tail = "base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+        if (string.IsNullOrWhiteSpace(googleTagScript))
+            return $"default-src 'self'; img-src 'self'; {style}; script-src 'self'; {tail}";
+        // Browsers hash the parsed script text, where the HTML parser has already folded CRLF and CR into LF.
+        var hashes = InlineScript.Matches(googleTagScript)
+            .Select(match => match.Groups[1].Value.Replace("\r\n", "\n").Replace('\r', '\n'))
+            .Select(body => $" 'sha256-{Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(body)))}'")
+            .Distinct();
+        const string google = "https://*.googletagmanager.com";
+        const string analytics = "https://*.google-analytics.com https://*.analytics.google.com";
+        return $"default-src 'self'; img-src 'self' {analytics} {google}; connect-src 'self' {analytics} {google}; {style}; "
+            + $"script-src 'self' {google}{string.Concat(hashes)}; {tail}";
     }
 
     /// <summary>Absolute site root for canonical, Open Graph and feed URLs. Publishing:SiteUrl overrides the request-derived value.</summary>

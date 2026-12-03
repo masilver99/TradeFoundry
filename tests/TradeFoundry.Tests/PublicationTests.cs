@@ -593,6 +593,31 @@ public sealed class PublicationTests
     }
 
     [Fact]
+    public async Task PublishedGoogleTagIsAllowedByTheReaderContentSecurityPolicy()
+    {
+        await using var host = await PublicHost.Start();
+        using var visitor = new HttpClient { BaseAddress = host.Client.BaseAddress };
+        const string inline = "\r\n  window.dataLayer = window.dataLayer || [];\r\n  function gtag(){dataLayer.push(arguments);}\r\n  gtag('js', new Date());\r\n\r\n  gtag('config', 'G-TEST123');\r\n";
+        var tag = "<!-- Google tag (gtag.js) -->\r\n<script async src=\"https://www.googletagmanager.com/gtag/js?id=G-TEST123\"></script>\r\n<script>" + inline + "</script>";
+        var plain = Snapshot();
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.PutAsJsonAsync("/api/v1/publication", new PublicationUpload(0, plain), PublicationJson.Options)).StatusCode);
+        var strict = string.Join(";", (await visitor.GetAsync("/")).Headers.GetValues("Content-Security-Policy"));
+        Assert.Contains("script-src 'self';", strict);
+        Assert.DoesNotContain("google", strict);
+        var tagged = plain with { SnapshotId = Guid.NewGuid(), GoogleTagScript = tag };
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.PutAsJsonAsync("/api/v1/publication", new PublicationUpload(1, tagged), PublicationJson.Options)).StatusCode);
+        var response = await visitor.GetAsync("/");
+        Assert.Contains(tag, await response.Content.ReadAsStringAsync());
+        var csp = string.Join(";", response.Headers.GetValues("Content-Security-Policy"));
+        // Browsers hash the parsed text, in which the HTML parser has folded CRLF into LF.
+        var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(inline.Replace("\r\n", "\n"))));
+        Assert.Contains($"script-src 'self' https://*.googletagmanager.com 'sha256-{hash}';", csp);
+        Assert.Contains("connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com;", csp);
+        Assert.DoesNotContain("unsafe-inline", csp);
+        Assert.Equal(PublicJournalApplication.ContentSecurityPolicy(), string.Join(";", (await visitor.GetAsync("/publication.css")).Headers.GetValues("Content-Security-Policy")));
+    }
+
+    [Fact]
     public async Task InterruptedUploadLeavesCurrentPublicationIntact()
     {
         await using var host = await PublicHost.Start();

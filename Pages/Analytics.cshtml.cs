@@ -106,7 +106,7 @@ public class AnalyticsModel : PageModel
     public string RMultipleChart => ChartRenderer.RMultipleDistribution(Trades);
     public string ExitTypeChart => ChartRenderer.ExitTypeAnalysis(Trades);
 
-    public sealed record PnlCalendarDay(string Date, int Day, decimal NetPnl, int TradeCount, decimal Points, decimal? MaeCurrency, decimal? ProfitPercent, int? Rating = null, string? RatingDescription = null);
+    public sealed record PnlCalendarDay(string Date, int Day, decimal NetPnl, int TradeCount, decimal Points, decimal? MaeCurrency, decimal? ProfitPercent, int? Rating = null, string? RatingDescription = null, int WinCount = 0);
 
     public sealed record PnlCalendarMonth(
         string Key,
@@ -236,7 +236,8 @@ public class AnalyticsModel : PageModel
                     TradeCount: day.CompletedTradeCount,
                     Points: day.RealizedGrossPoints,
                     MaeCurrency: day.RealizedMaeCurrency,
-                    ProfitPercent: hasStartingEquity ? day.RealizedNetPnl / startingEquity!.Value * 100m : (decimal?)null);
+                    ProfitPercent: hasStartingEquity ? day.RealizedNetPnl / startingEquity!.Value * 100m : (decimal?)null,
+                    WinCount: day.CompletedTrades.Count(trade => trade.IsWinner));
             });
 
         PnlCalendarMonths = daily.Keys
@@ -252,7 +253,7 @@ public class AnalyticsModel : PageModel
                         var date = new DateOnly(group.Key.Year, group.Key.Month, dayNumber);
                         var summary = daily.TryGetValue(date, out var value)
                             ? value
-                            : (NetPnl: 0m, TradeCount: 0, Points: 0m, MaeCurrency: (decimal?)null, ProfitPercent: (decimal?)null);
+                            : (NetPnl: 0m, TradeCount: 0, Points: 0m, MaeCurrency: (decimal?)null, ProfitPercent: (decimal?)null, WinCount: 0);
                         var rating = ratings.TryGetValue(date, out var dayRating) ? dayRating : null;
                         return new PnlCalendarDay(
                             date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -263,7 +264,8 @@ public class AnalyticsModel : PageModel
                             summary.MaeCurrency,
                             summary.ProfitPercent,
                             rating?.Rating,
-                            string.IsNullOrWhiteSpace(rating?.Description) ? null : rating.Description);
+                            string.IsNullOrWhiteSpace(rating?.Description) ? null : rating.Description,
+                            summary.WinCount);
                     })
                     .ToArray();
 

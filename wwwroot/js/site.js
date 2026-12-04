@@ -2217,7 +2217,7 @@ function initializePnlCalendarInstance(root) {
       dayNode.setAttribute("aria-label", simple
         ? `${day.date}: ${day.tradeCount > 0 ? formatPnl(day.netPnl) : "no completed trades"}, ${day.tradeCount} ${day.tradeCount === 1 ? "trade" : "trades"}`
         : day.tradeCount > 0
-        ? `${day.date}: ${formatPnl(day.netPnl)}, ${day.tradeCount} ${day.tradeCount === 1 ? "trade" : "trades"}, ${Number(day.points || 0).toFixed(2)} points${profitPercent === null ? ", profit percentage unavailable" : `, ${profitPercent} profit`}${day.maeCurrency === null || day.maeCurrency === undefined ? "" : `, ${formatMae(day.maeCurrency)} MAE`}`
+        ? `${day.date}: ${formatPnl(day.netPnl)}, ${day.tradeCount} ${day.tradeCount === 1 ? "trade" : "trades"}, ${Number(day.points || 0).toFixed(2)} points${profitPercent === null ? ", profit percentage unavailable" : `, ${profitPercent} profit`}${day.maeCurrency === null || day.maeCurrency === undefined ? "" : `, ${formatMae(day.maeCurrency)} MAE`}, ${Math.round(Number(day.winCount || 0) / day.tradeCount * 100)}% win rate`
         : `${day.date}: no completed trades`);
       if (day.tradeCount === 0) dayNode.classList.add("tf-pnl-day-no-trades");
       const rating = Number(day.rating);
@@ -2254,6 +2254,14 @@ function initializePnlCalendarInstance(root) {
         if (day.maeCurrency !== null && day.maeCurrency !== undefined)
           footer.append(element("span", "tf-pnl-day-mae", `${formatMae(day.maeCurrency)} MAE`));
       }
+      const bottom = element("div", "tf-pnl-day-footer");
+      bottom.append(element("span", "tf-pnl-day-points", day.tradeCount > 0 ? `${Number(day.points || 0).toFixed(2)}p` : "\u2014"));
+      if (day.tradeCount > 0) {
+        const winCount = Number(day.winCount || 0);
+        const win = element("span", "tf-pnl-day-win", `${Math.round(winCount / day.tradeCount * 100)}% win`);
+        win.title = `${winCount} of ${day.tradeCount} trades won`;
+        bottom.append(win);
+      }
       const result = element("div", "tf-pnl-day-result");
       result.append(
         element("strong", "tf-pnl-day-value", day.tradeCount > 0 ? formatPnl(day.netPnl) : "—"),
@@ -2263,7 +2271,7 @@ function initializePnlCalendarInstance(root) {
         element("span", "tf-pnl-day-number", String(day.day)),
         result,
         footer,
-        element("span", "tf-pnl-day-points", day.tradeCount > 0 ? `${Number(day.points || 0).toFixed(2)}p` : "\u2014")
+        bottom
       );
       days.append(dayNode);
       if ((leadingDays + index + 1) % 7 === 0 || index === month.days.length - 1) {

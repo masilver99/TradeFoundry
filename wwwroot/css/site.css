@@ -708,6 +708,7 @@ a.tf-notification-message:hover { color: var(--tf-blue); text-decoration: underl
 .tf-pnl-calendar-simple .tf-pnl-day-percent,
 .tf-pnl-calendar-simple .tf-pnl-day-mae,
 .tf-pnl-calendar-simple .tf-pnl-day-points,
+.tf-pnl-calendar-simple .tf-pnl-day-win,
 .tf-pnl-calendar-simple .tf-pnl-week-summary { display: none; }
 .tf-pnl-calendar-simple .tf-pnl-day { min-height: 100px; gap: 6px; }
 .tf-pnl-calendar-simple .tf-pnl-day-value { font-size: clamp(14px, 1.9vw, 20px); line-height: 1.15; font-weight: 700; }
@@ -756,6 +757,9 @@ a.tf-notification-message:hover { color: var(--tf-blue); text-decoration: underl
 .tf-pnl-day-footer { display: flex; width: 100%; min-width: 0; align-items: baseline; justify-content: space-between; gap: 4px; }
 .tf-pnl-day-count { color: var(--tf-muted); font-size: var(--tf-fs-2xs); }
 .tf-pnl-day-mae { color: var(--tf-muted); font-size: var(--tf-fs-2xs); white-space: nowrap; }
+.tf-pnl-day-win { color: var(--tf-muted); font-size: var(--tf-fs-2xs); white-space: nowrap; }
+.tf-pnl-day[data-tone="positive"] .tf-pnl-day-win { color: #a7f3d0; }
+.tf-pnl-day[data-tone="negative"] .tf-pnl-day-win { color: #fecaca; }
 .tf-pnl-day-percent { color: var(--tf-muted); font-size: var(--tf-fs-2xs); white-space: nowrap; }
 
 .tf-settings-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 1px solid var(--tf-line); }
@@ -962,6 +966,7 @@ a.tf-notification-message:hover { color: var(--tf-blue); text-decoration: underl
   .tf-pnl-day-result { gap: 3px; }
   .tf-pnl-day-points { font-size: .48rem; }
   .tf-pnl-day-mae { font-size: .48rem; }
+  .tf-pnl-day-win { font-size: .48rem; }
   .tf-pnl-day-percent { font-size: .48rem; }
   .tf-pnl-day-count { font-size: .5rem; }
 }

@@ -28,6 +28,8 @@
     // Pages that apply the journal filter register it for this request; other journal pages only get a note when one is remembered.
     var routeJournal = journals.FirstOrDefault(x => x.Id == requestedJournalId && Context.Request.RouteValues.ContainsKey("journalId"));
     var filterContext = authenticated ? JournalFilterRequest.Current(Context, routeJournal) : null;
+    var customPages = authenticated && activeJournal is not null ? Database.GetCustomPages(activeJournal.Id) : Array.Empty<CustomPage>();
+    var tileSource = authenticated && activeJournal is not null ? CustomPageSources.ForActiveNav(activeNav) ?? string.Empty : string.Empty;
 }
 <!doctype html>
 <html lang="en" data-bs-theme="dark">
@@ -40,8 +42,9 @@
     <link rel="stylesheet" href="~/lib/tabler/tabler.min.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/tags.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/custom-pages.css" asp-append-version="true" />
 </head>
-<body class="@(authenticated ? "tf-app" : "tf-public")" data-chart-export-owner-name="@exportOwnerName" data-chart-export-journal-name="@exportJournalName" data-notification-owner-name="@exportOwnerName" data-import-notifications-url="@(authenticated ? "/import-notifications" : string.Empty)" data-import-notifications-after="@(authenticated ? ImportNotifications.LatestSequence : 0)" data-command-journal-id="@(activeJournal?.Id.ToString("D") ?? string.Empty)" data-command-search-url="@(activeJournal is null ? string.Empty : $"/journal/{activeJournal.Id:D}/command-search")">
+<body class="@(authenticated ? "tf-app" : "tf-public")" data-chart-export-owner-name="@exportOwnerName" data-chart-export-journal-name="@exportJournalName" data-notification-owner-name="@exportOwnerName" data-import-notifications-url="@(authenticated ? "/import-notifications" : string.Empty)" data-import-notifications-after="@(authenticated ? ImportNotifications.LatestSequence : 0)" data-command-journal-id="@(activeJournal?.Id.ToString("D") ?? string.Empty)" data-command-search-url="@(activeJournal is null ? string.Empty : $"/journal/{activeJournal.Id:D}/command-search")" data-tile-source="@tileSource">
 @if (authenticated)
 {
     @if (activeJournal is not null)
@@ -61,6 +64,7 @@
             <div class="tf-command-footer" id="tf-command-help"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
         </dialog>
 <script id="tf-command-catalog" type="application/json">@Html.Raw(CommandPaletteCatalog.ToJson())</script>
+<script id="tf-custom-pages" type="application/json">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(new { endpoint = $"/journal/{activeJournal.Id:D}/pages", pages = customPages.Select(TradeFoundry.Pages.CustomPageModel.Payload) }))</script>
     }
     <div class="page">
         <aside id="workspace-sidebar" class="navbar navbar-vertical navbar-expand-lg tf-sidebar" data-bs-theme="dark">
@@ -114,7 +118,9 @@
                 </div>
                 <div class="collapse navbar-collapse" id="workspace-sidebar-menu">
                     <ul class="navbar-nav pt-lg-3">
-                        <li class="nav-item tf-nav-heading">TRADE</li>
+                        <li class="nav-item tf-nav-heading tf-nav-heading-action"><span>MY PAGES</span>@if (activeJournal is not null){<button type="button" class="tf-nav-add" data-custom-page-new aria-label="New page" title="New page"><svg xmlns="http://www.w3.org/2000/svg" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>}</li>
+                        <li class="nav-item tf-custom-page-nav-item" data-custom-page-nav-host><ul class="navbar-nav tf-custom-page-nav" data-custom-page-nav>@foreach (var customPage in customPages){<li class="nav-item"><a class="nav-link @(activeNav == $"custom-page:{customPage.Id:D}" ? "active" : string.Empty)" href="@customPage.Url" title="@customPage.Name" data-custom-page-link="@customPage.Id.ToString("D")"><svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg><span class="nav-link-title">@customPage.Name</span></a></li>}</ul></li>
+                        <li class="nav-item tf-nav-heading mt-4">TRADE</li>
                         <li class="nav-item"><a class="nav-link @(activeNav == "overview" ? "active" : string.Empty)" href="@JournalPath("overview")"><svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4v7H4z"/><path d="M10 4h4v16h-4z"/><path d="M16 9h4v11h-4z"/></svg><span class="nav-link-title">Overview</span></a></li>
                         <li class="nav-item"><a class="nav-link @(activeNav == "daily-journal" ? "active" : string.Empty)" href="@JournalPath("daily-journal")"><svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/><path d="M3 6v14"/></svg><span class="nav-link-title">Daily Journal</span></a></li>
                         <li class="nav-item"><a class="nav-link @(activeNav == "review" ? "active" : string.Empty)" href="@JournalPath("review")"><svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="nav-link-title">Trade Review</span></a></li>
@@ -195,12 +201,17 @@ else
 {
     <script src="~/js/lexical-editor.bundle.js" asp-append-version="true"></script>
 }
+<script src="~/js/tiles.js" asp-append-version="true"></script>
 <script src="~/js/site.js" asp-append-version="true"></script>
 @if (usesTags)
 {
     <script src="~/js/tags.js" asp-append-version="true"></script>
 }
 <script src="~/js/command-palette.js" asp-append-version="true"></script>
+@if (authenticated && activeJournal is not null)
+{
+    <script src="~/js/custom-pages.js" asp-append-version="true"></script>
+}
 @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>

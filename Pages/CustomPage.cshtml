@@ -1,0 +1,44 @@
+@page "/journal/{journalId:guid}/pages/{pageId:guid?}"
+@model TradeFoundry.Pages.CustomPageModel
+@{
+    ViewData["Title"] = Model.CustomPage.Name;
+    ViewData["PageKicker"] = "TRADEFOUNDRY / MY PAGES";
+    ViewData["ActiveNav"] = $"custom-page:{Model.CustomPage.Id:D}";
+    ViewData["UsesPlotly"] = Model.CustomPage.Tiles.Count > 0;
+    var journalPath = $"/journal/{Model.JournalId:D}";
+}
+
+<div class="tf-custom-page-toolbar d-print-none">
+    <p class="tf-custom-page-status" data-custom-page-status role="status" aria-live="polite"></p>
+    <div class="tf-custom-page-actions">
+        @if (Model.CustomPage.Tiles.Count > 0)
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" data-custom-page-edit aria-pressed="false">Edit layout</button>
+        }
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-custom-page-rename>Rename</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-custom-page-delete>Delete</button>
+    </div>
+</div>
+
+@if (Model.CustomPage.Tiles.Count == 0)
+{
+    <div class="tf-empty tf-custom-page-empty" data-custom-page-empty>
+        <strong>This page is empty.</strong>
+        <span>Open <a href="@($"{journalPath}/overview")">Overview</a>, <a href="@($"{journalPath}/analytics")">Analytics</a>, or <a href="@($"{journalPath}/indicators")">Indicators</a> and use the pin button in the corner of any chart, metric, or indicator to add it here.</span>
+    </div>
+}
+
+<div class="tf-custom-grid" data-custom-page data-page-id="@Model.CustomPage.Id.ToString("D")" data-page-name="@Model.CustomPage.Name" data-revision="@Model.CustomPage.Revision" data-journal-id="@Model.JournalId.ToString("D")" @(Model.CustomPage.Tiles.Count == 0 ? "hidden" : null)>
+    @foreach (var tile in Model.CustomPage.Tiles)
+    {
+        <div class="tf-custom-tile is-loading" data-tile-id="@tile.Id.ToString("D")" data-tile-key="@tile.TileKey" data-tile-source="@tile.Source" data-tile-title="@tile.Title" data-tile-size="half">
+            <div class="tf-custom-tile-placeholder card tf-card">
+                <div class="card-body">
+                    <span class="tf-card-title">@tile.Title</span>
+                    <span class="tf-custom-tile-message" data-tile-message>Loading…</span>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+<p class="visually-hidden" data-custom-page-live aria-live="polite"></p>

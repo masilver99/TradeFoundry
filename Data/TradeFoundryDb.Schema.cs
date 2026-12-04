@@ -17,8 +17,9 @@ public sealed partial class TradeFoundryDb
     /// 4: broker_statements and broker_statement_days.
     /// 5: pattern_discovery.
     /// 6: trade_review_annotations emotional_state, entry_grade, management_grade, exit_grade.
+    /// 7: custom_pages and custom_page_tiles.
     /// </remarks>
-    public const int SchemaVersion = 6;
+    public const int SchemaVersion = 7;
 
     /// <summary>Throws when the database was written by a newer TradeFoundry than this one.</summary>
     private void EnsureSchemaNotNewer(SqliteConnection connection)

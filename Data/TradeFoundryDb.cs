@@ -182,6 +182,7 @@ public sealed partial class TradeFoundryDb
         InitializeExpenses(connection);
         InitializePublishing(connection);
         InitializeSavedFilters(connection);
+        InitializeCustomPages(connection);
         InitializeDailyRatings(connection);
         InitializeAi(connection);
         InitializeAiReviews(connection);

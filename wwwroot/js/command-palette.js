@@ -17,6 +17,12 @@ function initializeCommandPalette() {
   } catch (error) {
     console.error("The command palette catalog could not be read.", error);
   }
+  try {
+    const customPages = JSON.parse(document.querySelector("#tf-custom-pages")?.textContent || "{}").pages || [];
+    customPages.forEach(page => catalog.push({ type: "navigate", title: page.name, category: "My pages", route: `/pages/${page.id}`, targetId: null, aliases: [], keywords: ["custom page", "pinned"] }));
+  } catch {
+    // Custom pages are optional in search.
+  }
 
   assignCommandTargetIds();
   openHashTarget();
@@ -342,34 +348,7 @@ function initializeCommandPalette() {
   }
 }
 
+// Tile ids are shared with the custom-page pin feature; see tiles.js.
 function assignCommandTargetIds() {
-  const selectors = [
-    ".tf-library-chart",
-    ".tf-chart-card",
-    ".tf-period-breakdown-card",
-    ".tf-metric",
-    ".tf-indicator-card",
-    ".tf-risk-discipline-score-card",
-    ".tf-edge-persistence-score-card"
-  ].join(",");
-  const counts = new Map();
-  document.querySelectorAll(selectors).forEach(card => {
-    const title = card.querySelector(".tf-card-title, .tf-indicator-label, .tf-metric-label")?.textContent?.trim();
-    const section = card.closest("[id]")?.id || "overview";
-    if (!title) return;
-    const base = `tf-command-${commandSlug(section)}-${commandSlug(title)}`;
-    const count = (counts.get(base) || 0) + 1;
-    counts.set(base, count);
-    card.id = count === 1 ? base : `${base}-${count}`;
-    card.dataset.commandTarget = "true";
-  });
-}
-
-function commandSlug(value) {
-  return String(value || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  window.TradeFoundryTiles?.assignIds(document);
 }

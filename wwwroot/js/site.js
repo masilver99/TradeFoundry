@@ -55,6 +55,19 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+// Starts the interactive parts of report tiles inside root. Custom pages call it after inserting tiles
+// copied from their source pages; every initializer here skips nodes it has already set up.
+window.TradeFoundry = Object.assign(window.TradeFoundry || {}, {
+  hydrate(root) {
+    initializeChartInfo(root);
+    initializeSectionInfo(root);
+    initializeEquityToggle(root);
+    initializePnlCalendar(root);
+    initializeMaeCalendar(root);
+    initializePlotlyCharts(root);
+  }
+});
+
 function initializeNotifications() {
   const host = document.querySelector("[data-notification-host]");
   if (!host) return;
@@ -1621,11 +1634,14 @@ function initializeSidebarVisibility() {
   syncState(hidden);
 }
 
-function initializeSectionInfo() {
-  document.querySelectorAll("[data-section-info-toggle]").forEach(button => {
+function initializeSectionInfo(root = document) {
+  root.querySelectorAll("[data-section-info-toggle]").forEach(button => {
+    // Runs again for tiles added to a custom page; a second click handler would cancel the first.
+    if (button.dataset.sectionInfoInitialized === "true") return;
     const panelId = button.getAttribute("aria-controls");
     const panel = panelId ? document.getElementById(panelId) : null;
     if (!panel) return;
+    button.dataset.sectionInfoInitialized = "true";
 
     const label = button.dataset.sectionInfoLabel || "section";
     const syncState = expanded => {
@@ -1641,7 +1657,11 @@ function initializeSectionInfo() {
   });
 }
 
-function initializeChartInfo() {
+// Ids for chart explanation panels. A counter rather than a loop index, because a custom page runs this
+// once per batch of tiles it inserts.
+let chartInfoSequence = 0;
+
+function initializeChartInfo(root = document) {
   const descriptions = new Map([
     ["Adjusted and raw balance", "Compare the journal's adjusted account path with the raw trade path to see how imported account history and completed-trade results line up over time."],
     ["Trade P&L waterfall", "Trace the contribution of each completed trade from the starting balance to the ending result, making clusters of gains, losses, and fee drag visible."],
@@ -1689,7 +1709,7 @@ function initializeChartInfo() {
     ["Average P&L and win rate by exit type", "Compare average P&L and win rate by exit classification to show how different closing decisions perform."]
   ]);
 
-  document.querySelectorAll(".tf-library-chart").forEach((card, index) => {
+  root.querySelectorAll(".tf-library-chart").forEach(card => {
     if (card.dataset.chartInfoInitialized === "true") return;
 
     const title = card.querySelector(".tf-card-title");
@@ -1709,13 +1729,14 @@ function initializeChartInfo() {
     button.dataset.sectionInfoToggle = "";
     button.dataset.sectionInfoLabel = label;
     button.setAttribute("aria-expanded", "false");
-    button.setAttribute("aria-controls", `chart-info-description-${index + 1}`);
+    const panelId = `chart-info-description-${++chartInfoSequence}`;
+    button.setAttribute("aria-controls", panelId);
     button.setAttribute("aria-label", `Show explanation for ${label}`);
     button.innerHTML = '<span aria-hidden="true">i</span>';
     titleRow.appendChild(button);
 
     const panel = document.createElement("p");
-    panel.id = `chart-info-description-${index + 1}`;
+    panel.id = panelId;
     panel.className = "tf-section-info tf-chart-card-info";
     panel.hidden = true;
     panel.textContent = description;
@@ -2052,8 +2073,15 @@ function initializePeriodSummary() {
   updateTaxes();
 }
 
-function initializePnlCalendar() {
-  const root = document.querySelector("[data-pnl-calendar]");
+function initializePnlCalendar(scope = document) {
+  scope.querySelectorAll("[data-pnl-calendar]").forEach(root => {
+    if (root.dataset.pnlCalendarInitialized === "true") return;
+    root.dataset.pnlCalendarInitialized = "true";
+    initializePnlCalendarInstance(root);
+  });
+}
+
+function initializePnlCalendarInstance(root) {
   const dataNode = root?.querySelector("[data-pnl-calendar-data]");
   const monthly = root?.querySelector("[data-pnl-calendar-monthly]");
   const daily = root?.querySelector("[data-pnl-calendar-daily]");
@@ -2260,8 +2288,15 @@ function initializePnlCalendar() {
   renderMonthly();
 }
 
-function initializeMaeCalendar() {
-  const root = document.querySelector("[data-mae-calendar]");
+function initializeMaeCalendar(scope = document) {
+  scope.querySelectorAll("[data-mae-calendar]").forEach(root => {
+    if (root.dataset.maeCalendarInitialized === "true") return;
+    root.dataset.maeCalendarInitialized = "true";
+    initializeMaeCalendarInstance(root);
+  });
+}
+
+function initializeMaeCalendarInstance(root) {
   const dataNode = root?.querySelector("[data-mae-calendar-data]");
   const monthly = root?.querySelector("[data-mae-calendar-monthly]");
   const daily = root?.querySelector("[data-mae-calendar-daily]");
@@ -2944,8 +2979,8 @@ function initializeReviewFocus() {
   });
 }
 
-function initializePlotlyCharts() {
-  const chartNodes = Array.from(document.querySelectorAll("[data-plotly-chart]"));
+function initializePlotlyCharts(root = document) {
+  const chartNodes = Array.from(root.querySelectorAll("[data-plotly-chart]")).filter(node => node.dataset.plotlyInitialized !== "true");
   if (!chartNodes.length) return;
 
   chartNodes.forEach(node => node.setAttribute("aria-busy", "true"));
@@ -3434,8 +3469,8 @@ function initializeBrokerComparison() {
   });
 }
 
-function initializeEquityToggle() {
-  document.querySelectorAll("[data-equity-toggle-form]").forEach(form => {
+function initializeEquityToggle(root = document) {
+  root.querySelectorAll("[data-equity-toggle-form]").forEach(form => {
     if (form.dataset.equityToggleInitialized === "true") return;
 
     const dailyCheckbox = form.querySelector("input[name=daily]");

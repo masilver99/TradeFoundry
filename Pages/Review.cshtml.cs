@@ -15,6 +15,7 @@ public class ReviewModel : PageModel
     private readonly TradeReviewService _reviews;
     private readonly TradeFoundryDb _database;
     private readonly TradingSetupService? _setups;
+    private readonly MarketProbabilityService? _market;
 
     public ReviewModel(TradeReviewService reviews, TradeFoundryDb database)
         : this(reviews, database, null)
@@ -22,11 +23,12 @@ public class ReviewModel : PageModel
     }
 
     [ActivatorUtilitiesConstructor]
-    public ReviewModel(TradeReviewService reviews, TradeFoundryDb database, TradingSetupService? setups)
+    public ReviewModel(TradeReviewService reviews, TradeFoundryDb database, TradingSetupService? setups, MarketProbabilityService? market = null)
     {
         _reviews = reviews;
         _database = database;
         _setups = setups;
+        _market = market;
     }
 
     [BindProperty(SupportsGet = true)] public Guid JournalId { get; set; }
@@ -54,6 +56,8 @@ public class ReviewModel : PageModel
     public DailyReviewModel Day { get; private set; } = new();
     /// <summary>The day statistics panel; null when the day has no completed trade.</summary>
     public DayStatsViewModel? DayStats { get; private set; }
+    /// <summary>Each completed trade's report card by review key.</summary>
+    public IReadOnlyDictionary<string, TradeReportCard> ReportCards { get; private set; } = new Dictionary<string, TradeReportCard>();
     public MaeTargetSettings MaeTargets { get; private set; } = new();
     public string? ErrorMessage { get; private set; }
     public string? NoticeMessage { get; private set; }
@@ -73,7 +77,7 @@ public class ReviewModel : PageModel
             Date = date;
             DailyJournalStateJson = Day.DailyJournal.Text;
             Focus = ActiveTrade?.Trade.ReviewKey;
-            DayStats = BuildDayStats();
+            BuildDayInsights();
         }
         catch (InvalidOperationException)
         {
@@ -669,14 +673,46 @@ public class ReviewModel : PageModel
     private JournalFilterScope? _filterScope;
     private bool _filterResolved;
 
-    private DayStatsViewModel? BuildDayStats()
+    /// <summary>Builds the day statistics and every completed trade's report card from one read of the journal.</summary>
+    private void BuildDayInsights()
     {
-        if (Day.CompletedTradeCount == 0) return null;
+        if (Day.CompletedTradeCount == 0) return;
         var journal = Day.Journal.Id == Guid.Empty ? _database.GetJournal(JournalId) : Day.Journal;
-        if (journal is null) return null;
+        if (journal is null) return;
         var trades = FilterScope?.Apply(_database.GetAllTrades(JournalId)) ?? _database.GetAllTrades(JournalId);
         var history = DailyTradeAggregation.Build(trades, journal.TimeZone);
-        return DayStatsViewModel.Build(_database, journal, Day.Date, history, Day.CompletedTrades.Select(item => item.Trade), Day.OpenTradeCount, FilterScope?.IsActive == true, "review-day-stats", context: "review", chartsOpen: false);
+        var annotations = _database.GetTradeReviewAnnotations(JournalId);
+        var dayTrades = Day.CompletedTrades.Select(item => item.Trade).ToArray();
+        DayStats = DayStatsViewModel.Build(_database, journal, Day.Date, history, dayTrades, Day.OpenTradeCount, FilterScope?.IsActive == true, "review-day-stats", context: "review", chartsOpen: false, annotations: annotations, market: _market);
+        ReportCards = TradeReportCards.Build(new TradeReportCardSources
+        {
+            Date = Day.Date,
+            DayTrades = dayTrades.Where(trade => trade.ExitUtc.HasValue && trade.Status.Equals("closed", StringComparison.OrdinalIgnoreCase)).ToArray(),
+            History = trades,
+            Annotations = annotations,
+            SetupNames = (_setups ?? new TradingSetupService(_database)).GetPrimarySetupNames(JournalId),
+            Limits = _database.GetDailyLimitSettings(JournalId),
+            TimeZoneId = journal.TimeZone,
+            BarsAfterExits = LoadBarsAfterExits(dayTrades)
+        });
+    }
+
+    /// <summary>The finest bars each traded symbol has from its first exit of the day until half an hour after its last.</summary>
+    private IReadOnlyDictionary<string, ExitBars> LoadBarsAfterExits(IReadOnlyList<Trade> trades)
+    {
+        var bars = new Dictionary<string, ExitBars>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in trades.Where(trade => trade.ExitUtc.HasValue).GroupBy(trade => trade.Symbol, StringComparer.OrdinalIgnoreCase))
+        {
+            var available = _database.GetBarSeriesAvailability(JournalId, group.Key);
+            var finest = available.Where(series => series.IntervalMinutes > 0 && series.HasBars).OrderBy(series => series.IntervalMinutes).FirstOrDefault();
+            if (finest is null) continue;
+            var start = group.Min(trade => trade.ExitUtc!.Value);
+            var end = group.Max(trade => trade.ExitUtc!.Value) + TradeReportCards.AfterExitWindow;
+            if (finest.FirstEventUtc > end || finest.LastEventUtc < start) continue;
+            var window = _database.GetBarWindow(JournalId, group.Key, start, end, finest.Interval);
+            if (window.Bars.Count > 0) bars[group.Key] = new ExitBars(window.Bars, window.ResolvedInterval);
+        }
+        return bars;
     }
 
     private DailyReviewModel GetFilteredDay(DateOnly date, string? focusReviewKey = null) => _reviews.GetDay(JournalId, date, FilterScope, ShowHidden, focusReviewKey ?? Focus);

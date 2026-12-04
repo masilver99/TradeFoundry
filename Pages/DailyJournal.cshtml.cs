@@ -16,11 +16,13 @@ public sealed class DailyJournalModel : PageModel
     private const int PageSize = 20;
     private readonly TradeFoundryDb _database;
     private readonly DailyJournalImageService _images;
+    private readonly MarketProbabilityService? _market;
 
-    public DailyJournalModel(TradeFoundryDb database, DailyJournalImageService images)
+    public DailyJournalModel(TradeFoundryDb database, DailyJournalImageService images, MarketProbabilityService? market = null)
     {
         _database = database;
         _images = images;
+        _market = market;
     }
 
     [BindProperty(SupportsGet = true)] public Guid JournalId { get; set; }
@@ -81,7 +83,7 @@ public sealed class DailyJournalModel : PageModel
     {
         if (!LoadJournal()) return NotFound();
         if (!TradeDaysByDate.TryGetValue(date, out var day) || day.CompletedTradeCount == 0) return NotFound();
-        var model = DayStatsViewModel.Build(_database, Journal, date, TradeDays, day.CompletedTrades, day.OpenTrades.Count, Filter.IsActive, $"daily-journal-stats-{date:yyyyMMdd}", context: "daily-journal");
+        var model = DayStatsViewModel.Build(_database, Journal, date, TradeDays, day.CompletedTrades, day.OpenTrades.Count, Filter.IsActive, $"daily-journal-stats-{date:yyyyMMdd}", context: "daily-journal", market: _market);
         return Partial("_DayStats", model);
     }
 

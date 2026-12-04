@@ -820,6 +820,12 @@ public sealed class TradeReviewAnnotation
     public decimal? AllInCommission { get; init; }
     public string PlanAdherence { get; init; } = string.Empty;
     public int? ProcessRating { get; init; }
+    /// <summary>One of <see cref="TradeReviewChoices.EmotionalStates"/>, or empty.</summary>
+    public string EmotionalState { get; init; } = string.Empty;
+    /// <summary>A–D, or empty; see <see cref="TradeReviewChoices.Grades"/>.</summary>
+    public string EntryGrade { get; init; } = string.Empty;
+    public string ManagementGrade { get; init; } = string.Empty;
+    public string ExitGrade { get; init; } = string.Empty;
     public string Mistakes { get; init; } = string.Empty;
     public string Lessons { get; init; } = string.Empty;
     public DateTimeOffset? UpdatedUtc { get; init; }
@@ -837,6 +843,10 @@ public sealed class TradeReviewAnnotation
         || AllInCommission.HasValue
         || !string.IsNullOrWhiteSpace(PlanAdherence)
         || ProcessRating.HasValue
+        || !string.IsNullOrWhiteSpace(EmotionalState)
+        || !string.IsNullOrWhiteSpace(EntryGrade)
+        || !string.IsNullOrWhiteSpace(ManagementGrade)
+        || !string.IsNullOrWhiteSpace(ExitGrade)
         || !string.IsNullOrWhiteSpace(Mistakes)
         || !string.IsNullOrWhiteSpace(Lessons);
 }
@@ -859,6 +869,10 @@ public sealed class TradeReviewPatch
     public decimal? AllInCommission { get; set; }
     public string PlanAdherence { get; set; } = string.Empty;
     public int? ProcessRating { get; set; }
+    public string EmotionalState { get; set; } = string.Empty;
+    public string EntryGrade { get; set; } = string.Empty;
+    public string ManagementGrade { get; set; } = string.Empty;
+    public string ExitGrade { get; set; } = string.Empty;
     public string Mistakes { get; set; } = string.Empty;
     public string Lessons { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;

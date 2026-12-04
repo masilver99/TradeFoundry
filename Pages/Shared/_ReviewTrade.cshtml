@@ -26,6 +26,7 @@
         ? $"{maeMetrics.MaeRiskMultiple.Value.ToString("0.00", CultureInfo.CurrentCulture)}R"
         : "—";
     var reviewId = reviewPage.DomId(trade.ReviewKey);
+    var reportCard = reviewPage.ReportCards.GetValueOrDefault(trade.ReviewKey);
     var chartUrl = Url.Page("/Review", "CandleChart", new { journalId = trade.JournalId, reviewKey = trade.ReviewKey }) ?? string.Empty;
     var chartIntervalId = $"trade-bar-interval-{reviewId}";
     var sourceApplication = Model.ImportBatch is null
@@ -130,6 +131,31 @@
             <div><dt>MAE / planned risk</dt><dd>@maeRiskText</dd></div>
             <div class="tf-review-fact-wide"><dt>Review target</dt><dd class="@(maeMetrics.IsBreach == true ? "negative" : maeMetrics.IsBreach == false ? "positive" : "muted")">@maeReviewStatus@(maeTargetText.Length > 0 ? $" · {maeTargetText}" : string.Empty)</dd></div>
         </dl>
+
+        @if (reportCard is { IsEmpty: false })
+        {
+            <section class="tf-report-card" aria-labelledby="@reviewId-report-card" data-report-card>
+                <h3 id="@reviewId-report-card" class="tf-day-stats-subheading">Report card</h3>
+                @if (reportCard.Flags.Count > 0)
+                {
+                    <ul class="tf-report-card-flags" aria-label="Trade flags">
+                        @foreach (var flag in reportCard.Flags)
+                        {
+                            <li class="tf-report-card-flag" data-tone="@flag.Tone" data-report-flag="@flag.Key" title="@flag.Explanation">@flag.Label</li>
+                        }
+                    </ul>
+                }
+                @if (reportCard.Items.Count > 0)
+                {
+                    <ul class="tf-report-card-items" aria-label="Trade report card">
+                        @foreach (var item in reportCard.Items)
+                        {
+                            <li class="tf-day-stats-badge" data-tone="@item.Tone" data-report-item="@item.Key"><span>@item.Label</span><strong>@item.Value</strong><small>@item.Detail</small></li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
 
         <section class="card tf-card tf-chart-card tf-review-chart-card" data-review-chart-card>
             <div class="card-header">
@@ -248,9 +274,39 @@
                     }
                 </select>
             </div>
+            <fieldset class="tf-review-fieldset tf-review-field-wide">
+                <legend>How it went</legend>
+                <div class="tf-review-grade-grid">
+                    <div class="tf-review-field">
+                        <label for="emotion-@trade.ReviewKey">Emotional state</label>
+                        <select id="emotion-@trade.ReviewKey" name="Edit.EmotionalState">
+                            <option value="" selected="@(string.IsNullOrWhiteSpace(review.EmotionalState) ? "selected" : null)">Not recorded</option>
+                            @foreach (var choice in TradeReviewChoices.EmotionalStates)
+                            {
+                                <option value="@choice.Value" selected="@(review.EmotionalState == choice.Value ? "selected" : null)">@choice.Label</option>
+                            }
+                        </select>
+                    </div>
+                    @foreach (var (field, label, value) in new[] { ("EntryGrade", "Entry", review.EntryGrade), ("ManagementGrade", "Management", review.ManagementGrade), ("ExitGrade", "Exit", review.ExitGrade) })
+                    {
+                        var gradeId = $"{field.ToLowerInvariant()}-{trade.ReviewKey}";
+                        <div class="tf-review-field">
+                            <label for="@gradeId">@label grade</label>
+                            <select id="@gradeId" name="@($"Edit.{field}")">
+                                <option value="" selected="@(string.IsNullOrWhiteSpace(value) ? "selected" : null)">Not graded</option>
+                                @foreach (var choice in TradeReviewChoices.Grades)
+                                {
+                                    <option value="@choice.Value" selected="@(value == choice.Value ? "selected" : null)">@choice.Label</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                </div>
+            </fieldset>
             <div class="tf-review-field">
                 <label for="mistakes-@trade.ReviewKey">Mistakes</label>
                 <textarea id="mistakes-@trade.ReviewKey" name="Edit.Mistakes" rows="2" placeholder="What should change?">@review.Mistakes</textarea>
+                <small>A written mistake, or a plan marked Broken or Partial, counts toward the day's mistake total. <a href="@($"/journal/{trade.JournalId:D}/tags")">Mistake tags</a> break it down.</small>
             </div>
             <div class="tf-review-field">
                 <label for="lessons-@trade.ReviewKey">Lessons</label>

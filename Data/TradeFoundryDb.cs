@@ -28,7 +28,7 @@ public sealed partial class TradeFoundryDb
     private const string EffectiveNetPnlTextSql = $"CAST(ROUND(CAST(t.gross_pnl AS REAL) - ({EffectiveFeesSql}), 8) AS TEXT)";
     private const string TradeFrom = "trades t LEFT JOIN trade_review_annotations r ON r.journal_id = t.journal_id AND r.review_key = t.review_key";
     private const string TradeColumns = "t.id, t.journal_id, t.import_batch_id, t.source_type, t.source_key, t.grouping_policy, t.sequence, t.symbol, t.account, t.direction, t.entry_utc, t.exit_utc, t.entry_price, t.exit_price, t.quantity, t.closed_quantity, t.gross_points, t.average_points, t.gross_pnl, " + EffectiveExchangeFeesSql + " AS exchange_fees, " + EffectiveNfaFeesSql + " AS nfa_fees, " + EffectiveClearingFeesSql + " AS clearing_fees, " + EffectiveFeesTextSql + " AS fees, " + EffectiveNetPnlTextSql + " AS net_pnl, t.mae_points, t.mfe_points, t.point_value, t.tick_size, t.initial_stop_price, t.initial_target_price, t.initial_risk_points, t.initial_risk_currency, t.r_multiple, t.exit_type, t.entry_order_price, t.exit_order_price, t.entry_chase_points, t.exit_chase_points, t.status, t.note, t.instrument, t.review_key, CASE WHEN LENGTH(TRIM(COALESCE(r.review_note, ''))) > 0 THEN 1 ELSE 0 END AS has_review_note, EXISTS (SELECT 1 FROM trade_review_attachments a WHERE a.journal_id = t.journal_id AND a.review_key = t.review_key AND a.removed_utc IS NULL) AS has_review_image, t.source_timeframe, t.strategy, t.entry_name, t.exit_name";
-    private const string TradeReviewColumns = "id, journal_id, review_key, revision, review_note, setup, tags_json, planned_entry_price, planned_stop_price, planned_target_price, planned_risk_points, planned_risk_currency, exchange_fees, nfa_fees, clearing_fees, all_in_commission, plan_adherence, process_rating, mistakes, lessons, updated_utc";
+    private const string TradeReviewColumns = "id, journal_id, review_key, revision, review_note, setup, tags_json, planned_entry_price, planned_stop_price, planned_target_price, planned_risk_points, planned_risk_currency, exchange_fees, nfa_fees, clearing_fees, all_in_commission, plan_adherence, process_rating, mistakes, lessons, updated_utc, emotional_state, entry_grade, management_grade, exit_grade";
     private const string FillColumns = "id, journal_id, import_batch_id, source_type, source_key, activity_type, order_action_source, event_utc, transaction_utc, source_time_text, symbol, account, side, quantity, price, price2, filled_quantity, open_close, order_type, order_status, parent_order_id, high, low, note, position_quantity, order_id, service_order_id, exchange_order_id, fill_execution_id, client_order_id, time_in_force, username, is_automated, account_balance, fees, exchange_fee_per_contract, nfa_fee_per_contract, clearing_fee_per_contract, row_number, instrument, point_value, tick_size, source_timeframe";
     private const string OrderEventColumns = "id, journal_id, import_batch_id, source_type, source_key, order_action_source, event_utc, transaction_utc, source_time_text, symbol, account, internal_order_id, service_order_id, parent_order_id, exchange_order_id, fill_execution_id, order_type, order_status, side, open_close, price, price2, quantity, filled_quantity, fill_price, position_quantity, note, client_order_id, time_in_force, username, is_automated, fees, row_number, instrument";
     private const string AccountBalanceColumns = "id, journal_id, import_batch_id, source_type, source_key, event_utc, transaction_utc, source_time_text, account, balance, note, row_number";
@@ -127,7 +127,7 @@ public sealed partial class TradeFoundryDb
             "CREATE TABLE IF NOT EXISTS trade_setup_criterion_evaluations (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE, trade_id TEXT NOT NULL REFERENCES trades(id) ON DELETE CASCADE, trade_setup_id TEXT NOT NULL REFERENCES trade_setups(id) ON DELETE CASCADE, setup_version_id TEXT NOT NULL REFERENCES trading_setup_versions(id) ON DELETE RESTRICT, criterion_id TEXT NOT NULL REFERENCES trading_setup_criteria(id) ON DELETE RESTRICT, evaluation_state TEXT NOT NULL CHECK(evaluation_state IN ('met', 'not_met', 'unknown', 'not_applicable')), note TEXT NOT NULL DEFAULT '', evaluation_source TEXT NOT NULL CHECK(evaluation_source IN ('manual', 'automatic', 'suggested', 'override')), evaluated_utc TEXT NOT NULL, UNIQUE(trade_setup_id, criterion_id))",
             "CREATE INDEX IF NOT EXISTS ix_trade_setup_evaluations_trade ON trade_setup_criterion_evaluations(journal_id, trade_id, trade_setup_id)",
             "CREATE INDEX IF NOT EXISTS ix_trade_setup_evaluations_version_criterion ON trade_setup_criterion_evaluations(journal_id, setup_version_id, criterion_id, evaluation_state)",
-            "CREATE TABLE IF NOT EXISTS trade_review_annotations (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE, review_key TEXT NOT NULL, revision INTEGER NOT NULL, review_note TEXT NOT NULL DEFAULT '', setup TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', planned_entry_price TEXT NULL, planned_stop_price TEXT NULL, planned_target_price TEXT NULL, planned_risk_points TEXT NULL, planned_risk_currency TEXT NULL, exchange_fees TEXT NULL, nfa_fees TEXT NULL, clearing_fees TEXT NULL, all_in_commission TEXT NULL, plan_adherence TEXT NOT NULL DEFAULT '', process_rating INTEGER NULL, mistakes TEXT NOT NULL DEFAULT '', lessons TEXT NOT NULL DEFAULT '', updated_utc TEXT NOT NULL, UNIQUE(journal_id, review_key))",
+            "CREATE TABLE IF NOT EXISTS trade_review_annotations (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE, review_key TEXT NOT NULL, revision INTEGER NOT NULL, review_note TEXT NOT NULL DEFAULT '', setup TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', planned_entry_price TEXT NULL, planned_stop_price TEXT NULL, planned_target_price TEXT NULL, planned_risk_points TEXT NULL, planned_risk_currency TEXT NULL, exchange_fees TEXT NULL, nfa_fees TEXT NULL, clearing_fees TEXT NULL, all_in_commission TEXT NULL, plan_adherence TEXT NOT NULL DEFAULT '', process_rating INTEGER NULL, mistakes TEXT NOT NULL DEFAULT '', lessons TEXT NOT NULL DEFAULT '', updated_utc TEXT NOT NULL, emotional_state TEXT NOT NULL DEFAULT '', entry_grade TEXT NOT NULL DEFAULT '', management_grade TEXT NOT NULL DEFAULT '', exit_grade TEXT NOT NULL DEFAULT '', UNIQUE(journal_id, review_key))",
             "CREATE INDEX IF NOT EXISTS ix_trade_review_annotations_journal ON trade_review_annotations(journal_id, updated_utc DESC)",
             "CREATE TABLE IF NOT EXISTS trade_review_history (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE, review_key TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL, before_json TEXT NOT NULL DEFAULT '{}', after_json TEXT NOT NULL DEFAULT '{}', reason TEXT NOT NULL DEFAULT '', created_utc TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS ix_trade_review_history_trade ON trade_review_history(journal_id, review_key, revision DESC)",
@@ -264,6 +264,10 @@ public sealed partial class TradeFoundryDb
         EnsureColumn(connection, "trade_review_annotations", "exchange_fees", "TEXT NULL");
         EnsureColumn(connection, "trade_review_annotations", "nfa_fees", "TEXT NULL");
         EnsureColumn(connection, "trade_review_annotations", "clearing_fees", "TEXT NULL");
+        EnsureColumn(connection, "trade_review_annotations", "emotional_state", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "trade_review_annotations", "entry_grade", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "trade_review_annotations", "management_grade", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "trade_review_annotations", "exit_grade", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "trade_review_attachments", "caption", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "daily_review_journals", "search_text", "TEXT NULL");
         EnsureColumn(connection, "bars", "number_of_trades", "INTEGER NULL");
@@ -1495,6 +1499,10 @@ public sealed partial class TradeFoundryDb
         if (patch.AllInCommission is < 0m) throw new ArgumentOutOfRangeException(nameof(patch.AllInCommission), "All-in commission cannot be negative.");
         if (!string.IsNullOrWhiteSpace(patch.PlanAdherence) && !new[] { "adhered", "partial", "broken" }.Contains(patch.PlanAdherence, StringComparer.OrdinalIgnoreCase))
             throw new ArgumentException("Plan adherence must be Adhered, Partial, or Broken.", nameof(patch));
+        if (!TradeReviewChoices.IsEmotionalState(NormalizeChoice(patch.EmotionalState, upper: false)))
+            throw new ArgumentException("Choose an emotional state from the list.", nameof(patch));
+        if (!TradeReviewChoices.IsGrade(NormalizeChoice(patch.EntryGrade, upper: true)) || !TradeReviewChoices.IsGrade(NormalizeChoice(patch.ManagementGrade, upper: true)) || !TradeReviewChoices.IsGrade(NormalizeChoice(patch.ExitGrade, upper: true)))
+            throw new ArgumentException("Entry, management, and exit grades must be A, B, C, or D.", nameof(patch));
         _ = GetTradeByReviewKey(journalId, reviewKey) ?? throw new InvalidOperationException("The trade for this review could not be found.");
 
         var normalized = NormalizeReviewPatch(patch);
@@ -1546,7 +1554,7 @@ public sealed partial class TradeFoundryDb
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "INSERT INTO trade_review_annotations (id, journal_id, review_key, revision, review_note, setup, tags_json, planned_entry_price, planned_stop_price, planned_target_price, planned_risk_points, planned_risk_currency, exchange_fees, nfa_fees, clearing_fees, all_in_commission, plan_adherence, process_rating, mistakes, lessons, updated_utc) VALUES ($id, $journal, $reviewKey, $revision, $note, $setup, $tags, $plannedEntry, $plannedStop, $plannedTarget, $riskPoints, $riskCurrency, $exchangeFees, $nfaFees, $clearingFees, $allInCommission, $adherence, $rating, $mistakes, $lessons, $updated) ON CONFLICT(journal_id, review_key) DO UPDATE SET revision = excluded.revision, review_note = excluded.review_note, setup = excluded.setup, tags_json = excluded.tags_json, planned_entry_price = excluded.planned_entry_price, planned_stop_price = excluded.planned_stop_price, planned_target_price = excluded.planned_target_price, planned_risk_points = excluded.planned_risk_points, planned_risk_currency = excluded.planned_risk_currency, exchange_fees = excluded.exchange_fees, nfa_fees = excluded.nfa_fees, clearing_fees = excluded.clearing_fees, all_in_commission = excluded.all_in_commission, plan_adherence = excluded.plan_adherence, process_rating = excluded.process_rating, mistakes = excluded.mistakes, lessons = excluded.lessons, updated_utc = excluded.updated_utc";
+        command.CommandText = "INSERT INTO trade_review_annotations (id, journal_id, review_key, revision, review_note, setup, tags_json, planned_entry_price, planned_stop_price, planned_target_price, planned_risk_points, planned_risk_currency, exchange_fees, nfa_fees, clearing_fees, all_in_commission, plan_adherence, process_rating, mistakes, lessons, updated_utc, emotional_state, entry_grade, management_grade, exit_grade) VALUES ($id, $journal, $reviewKey, $revision, $note, $setup, $tags, $plannedEntry, $plannedStop, $plannedTarget, $riskPoints, $riskCurrency, $exchangeFees, $nfaFees, $clearingFees, $allInCommission, $adherence, $rating, $mistakes, $lessons, $updated, $emotion, $entryGrade, $managementGrade, $exitGrade) ON CONFLICT(journal_id, review_key) DO UPDATE SET revision = excluded.revision, review_note = excluded.review_note, setup = excluded.setup, tags_json = excluded.tags_json, planned_entry_price = excluded.planned_entry_price, planned_stop_price = excluded.planned_stop_price, planned_target_price = excluded.planned_target_price, planned_risk_points = excluded.planned_risk_points, planned_risk_currency = excluded.planned_risk_currency, exchange_fees = excluded.exchange_fees, nfa_fees = excluded.nfa_fees, clearing_fees = excluded.clearing_fees, all_in_commission = excluded.all_in_commission, plan_adherence = excluded.plan_adherence, process_rating = excluded.process_rating, mistakes = excluded.mistakes, lessons = excluded.lessons, updated_utc = excluded.updated_utc, emotional_state = excluded.emotional_state, entry_grade = excluded.entry_grade, management_grade = excluded.management_grade, exit_grade = excluded.exit_grade";
         command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("D"));
         command.Parameters.AddWithValue("$journal", annotation.JournalId.ToString("D"));
         command.Parameters.AddWithValue("$reviewKey", annotation.ReviewKey);
@@ -1568,6 +1576,10 @@ public sealed partial class TradeFoundryDb
         command.Parameters.AddWithValue("$mistakes", annotation.Mistakes);
         command.Parameters.AddWithValue("$lessons", annotation.Lessons);
         command.Parameters.AddWithValue("$updated", annotation.UpdatedUtc!.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$emotion", annotation.EmotionalState);
+        command.Parameters.AddWithValue("$entryGrade", annotation.EntryGrade);
+        command.Parameters.AddWithValue("$managementGrade", annotation.ManagementGrade);
+        command.Parameters.AddWithValue("$exitGrade", annotation.ExitGrade);
         command.ExecuteNonQuery();
     }
 
@@ -4545,7 +4557,11 @@ public sealed partial class TradeFoundryDb
             ProcessRating = reader.IsDBNull(17) ? null : reader.GetInt32(17),
             Mistakes = reader.GetString(18),
             Lessons = reader.GetString(19),
-            UpdatedUtc = ParseDate(reader.GetString(20))
+            UpdatedUtc = ParseDate(reader.GetString(20)),
+            EmotionalState = reader.GetString(21),
+            EntryGrade = reader.GetString(22),
+            ManagementGrade = reader.GetString(23),
+            ExitGrade = reader.GetString(24)
         };
     }
 
@@ -4656,6 +4672,10 @@ public sealed partial class TradeFoundryDb
         AllInCommission = patch.AllInCommission,
         PlanAdherence = TrimTo(patch.PlanAdherence, 32).ToLowerInvariant(),
         ProcessRating = patch.ProcessRating,
+        EmotionalState = NormalizeChoice(patch.EmotionalState, upper: false),
+        EntryGrade = NormalizeChoice(patch.EntryGrade, upper: true),
+        ManagementGrade = NormalizeChoice(patch.ManagementGrade, upper: true),
+        ExitGrade = NormalizeChoice(patch.ExitGrade, upper: true),
         Mistakes = TrimTo(patch.Mistakes, 2000),
         Lessons = TrimTo(patch.Lessons, 2000),
         Reason = TrimTo(patch.Reason, 500),
@@ -4682,6 +4702,10 @@ public sealed partial class TradeFoundryDb
         AllInCommission = patch.AllInCommission,
         PlanAdherence = patch.PlanAdherence,
         ProcessRating = patch.ProcessRating,
+        EmotionalState = patch.EmotionalState,
+        EntryGrade = patch.EntryGrade,
+        ManagementGrade = patch.ManagementGrade,
+        ExitGrade = patch.ExitGrade,
         Mistakes = patch.Mistakes,
         Lessons = patch.Lessons,
         UpdatedUtc = updatedUtc
@@ -4702,11 +4726,22 @@ public sealed partial class TradeFoundryDb
         AllInCommission = annotation.AllInCommission,
         PlanAdherence = annotation.PlanAdherence,
         ProcessRating = annotation.ProcessRating,
+        EmotionalState = annotation.EmotionalState,
+        EntryGrade = annotation.EntryGrade,
+        ManagementGrade = annotation.ManagementGrade,
+        ExitGrade = annotation.ExitGrade,
         Mistakes = annotation.Mistakes,
         Lessons = annotation.Lessons,
         Reason = reason,
         ExpectedRevision = expectedRevision
     };
+
+    /// <summary>A review choice as stored: trimmed, and lower case for states or upper case for grades.</summary>
+    private static string NormalizeChoice(string? value, bool upper)
+    {
+        var trimmed = TrimTo(value, 32);
+        return upper ? trimmed.ToUpperInvariant() : trimmed.ToLowerInvariant();
+    }
 
     private static string TrimTo(string? value, int maxLength)
     {

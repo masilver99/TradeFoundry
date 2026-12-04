@@ -228,6 +228,25 @@ public sealed class TradingSetupService
             .ToArray();
     }
 
+    /// <summary>Each trade's attached setup name, preferring the primary attachment.</summary>
+    public IReadOnlyDictionary<Guid, string> GetPrimarySetupNames(Guid journalId)
+    {
+        var associations = _database.GetTradeSetupsForJournal(journalId);
+        if (associations.Count == 0) return new Dictionary<Guid, string>();
+        var nameByVersion = new Dictionary<Guid, string>();
+        foreach (var summary in _database.GetTradingSetupSummaries(journalId))
+        {
+            if (_database.GetTradingSetupDetail(journalId, summary.Id) is not { } detail) continue;
+            foreach (var version in detail.Versions) nameByVersion[version.Id] = detail.Setup.Name;
+        }
+        return associations
+            .Where(association => nameByVersion.ContainsKey(association.SetupVersionId))
+            .GroupBy(association => association.TradeId)
+            .ToDictionary(
+                group => group.Key,
+                group => nameByVersion[(group.FirstOrDefault(association => association.Role == TradeSetupRole.Primary) ?? group.First()).SetupVersionId]);
+    }
+
     private TradeSetupEvaluation? BuildEvaluation(Guid journalId, TradeSetup association)
     {
         var detail = FindSetupForVersion(journalId, association.SetupVersionId);

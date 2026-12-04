@@ -81,6 +81,10 @@ public sealed partial class TradeFoundryDb
             AllInCommission = target.AllInCommission ?? detached.AllInCommission,
             PlanAdherence = Prefer(target.PlanAdherence, detached.PlanAdherence),
             ProcessRating = target.ProcessRating ?? detached.ProcessRating,
+            EmotionalState = Prefer(target.EmotionalState, detached.EmotionalState),
+            EntryGrade = Prefer(target.EntryGrade, detached.EntryGrade),
+            ManagementGrade = Prefer(target.ManagementGrade, detached.ManagementGrade),
+            ExitGrade = Prefer(target.ExitGrade, detached.ExitGrade),
             Mistakes = Prefer(target.Mistakes, detached.Mistakes),
             Lessons = Prefer(target.Lessons, detached.Lessons),
             UpdatedUtc = now

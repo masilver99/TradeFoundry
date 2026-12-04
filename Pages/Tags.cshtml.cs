@@ -41,6 +41,9 @@ public sealed class TagsModel : PageModel
     public string? ErrorMessage { get; private set; }
     public string? FlashMessage { get; private set; }
 
+    /// <summary>Starter mistake tags this journal has no tag for yet.</summary>
+    public IReadOnlyList<string> MissingStarterMistakeTags => StarterMistakeTags.All.Select(item => item.Name).Where(name => Catalog.Find(name) is null).ToArray();
+
     public bool ShowsDays => Tab == "days";
     public bool ShowsUntagged => ListView == "untagged";
     public int PageCount => (int)Math.Ceiling((ShowsDays ? DayTotal : TradeTotal) / (double)PageSize);
@@ -151,6 +154,31 @@ public sealed class TagsModel : PageModel
         {
             return JsonError(exception.Message);
         }
+    }
+
+    /// <summary>Adds the starter mistake tags the journal lacks, skipping any whose name is close to an existing tag.</summary>
+    public IActionResult OnPostAddStarterMistakeTags()
+    {
+        if (_database.GetJournal(JournalId) is null) return NotFound();
+        var catalog = _database.GetTagCatalog(JournalId);
+        var added = new List<string>();
+        var skipped = new List<string>();
+        foreach (var (name, description) in StarterMistakeTags.All)
+        {
+            if (catalog.Find(name) is not null) continue;
+            try
+            {
+                _database.CreateTag(JournalId, new TagDraft(name, description, TagKnown.During, TagScope.Trade));
+                added.Add(name);
+            }
+            catch (TagNameException exception)
+            {
+                skipped.Add(exception.Similar.Count > 0 ? $"{name} (looks like {exception.Similar[0].Name})" : name);
+            }
+        }
+        var message = added.Count > 0 ? $"Added {added.Count} mistake tag{(added.Count == 1 ? string.Empty : "s")}: {string.Join(", ", added)}." : "No mistake tags were added.";
+        if (skipped.Count > 0) message += $" Skipped {string.Join(", ", skipped)}.";
+        return Done(message, null);
     }
 
     public IActionResult OnPostUpdate(Guid id, int revision, string? name, string? description, TagKnown known, TagScope appliesTo, List<Guid> confirmedDifferent)

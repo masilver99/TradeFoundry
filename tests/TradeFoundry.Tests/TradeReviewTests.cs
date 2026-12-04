@@ -768,6 +768,79 @@ public sealed class TradeReviewTests
         }
     }
 
+    [Fact]
+    public void EmotionalStateAndGradesAreRevisionedNormalizedAndValidated()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var database = CreateDatabase(directory);
+            database.CreateOwner("Owner", "test-hash");
+            var journal = database.CreateJournal("Live", "live", string.Empty, "UTC", "USD", "flat_to_flat");
+            ImportRoundTrip(database, journal.Id);
+            var trade = Assert.Single(database.GetAllTrades(journal.Id));
+            var evidenceBefore = EvidenceCounts(database);
+
+            var first = database.SaveTradeReview(journal.Id, trade.ReviewKey, new TradeReviewPatch
+            {
+                EmotionalState = " FOMO ",
+                EntryGrade = "c",
+                ManagementGrade = "B",
+                ExitGrade = "a"
+            });
+            Assert.True(first.Saved);
+            Assert.True(first.Annotation.HasContent);
+            Assert.Equal("fomo", first.Annotation.EmotionalState);
+            Assert.Equal(("C", "B", "A"), (first.Annotation.EntryGrade, first.Annotation.ManagementGrade, first.Annotation.ExitGrade));
+
+            var read = database.GetTradeReview(journal.Id, trade.ReviewKey)!;
+            Assert.Equal("fomo", read.EmotionalState);
+            Assert.Equal("C", read.EntryGrade);
+            Assert.Equal("A", database.GetTradeReviewAnnotations(journal.Id)[trade.ReviewKey].ExitGrade);
+
+            Assert.Throws<ArgumentException>(() => database.SaveTradeReview(journal.Id, trade.ReviewKey, new TradeReviewPatch { ExpectedRevision = 1, EmotionalState = "ecstatic" }));
+            Assert.Throws<ArgumentException>(() => database.SaveTradeReview(journal.Id, trade.ReviewKey, new TradeReviewPatch { ExpectedRevision = 1, ExitGrade = "F" }));
+
+            var cleared = database.SaveTradeReview(journal.Id, trade.ReviewKey, new TradeReviewPatch { ExpectedRevision = 1 });
+            Assert.Equal(string.Empty, cleared.Annotation.EmotionalState);
+            Assert.False(cleared.Annotation.HasContent);
+
+            var reverted = database.RevertTradeReview(journal.Id, trade.ReviewKey, cleared.Annotation.Revision, 1);
+            Assert.Equal("fomo", reverted.Annotation.EmotionalState);
+            Assert.Equal("B", reverted.Annotation.ManagementGrade);
+            Assert.Equal(evidenceBefore, EvidenceCounts(database));
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public void StarterMistakeTagsAreValidTradeTagsAndMatchByTagName()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var database = CreateDatabase(directory);
+            database.CreateOwner("Owner", "test-hash");
+            var journal = database.CreateJournal("Live", "live", string.Empty, "UTC", "USD", "flat_to_flat");
+            foreach (var (name, description) in StarterMistakeTags.All)
+            {
+                var tag = database.CreateTag(journal.Id, new TagDraft(name, description, TagKnown.During, TagScope.Trade));
+                Assert.False(tag.NeedsReview);
+            }
+
+            Assert.Equal(StarterMistakeTags.All.Count, database.GetTagCatalog(journal.Id).Current.Count);
+            Assert.True(StarterMistakeTags.IsStarterName("chased  ENTRY"));
+            Assert.False(StarterMistakeTags.IsStarterName("Opening range"));
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
     private static TradeFoundryDb CreateDatabase(string directory) => new(Options.Create(new StorageOptions { DataDirectory = directory, DatabaseFileName = "journal.db" }));
 
     private static ImportResult ImportRoundTrip(TradeFoundryDb database, Guid journalId)

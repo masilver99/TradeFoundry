@@ -48,6 +48,12 @@
         </div>
         <div class="tf-tag-actions">
             <a class="btn btn-outline-secondary" href="@($"{path}?view=untagged")">Find untagged</a>
+            @if (Model.MissingStarterMistakeTags.Count > 0)
+            {
+                <form method="post" asp-page-handler="AddStarterMistakeTags" asp-route-journalId="@Model.JournalId" class="d-inline">
+                    <button type="submit" class="btn btn-outline-secondary" title="Adds trade tags for common mistakes: @string.Join(", ", Model.MissingStarterMistakeTags). Day stats total what each one cost.">Add mistake tags</button>
+                </form>
+            }
             <button type="button" class="btn btn-primary" data-tag-new data-tags-url="@path">New tag</button>
         </div>
     }

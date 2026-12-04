@@ -426,6 +426,12 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         if (review.PlannedTargetPrice is { } plannedTarget) reviewLines.Add($"planned target {plannedTarget.ToString(p)}");
         if (!string.IsNullOrWhiteSpace(review.PlanAdherence)) reviewLines.Add($"plan adherence: {OneLine(review.PlanAdherence)}");
         if (review.ProcessRating is { } processRating) reviewLines.Add($"trader's process rating {processRating}/5");
+        if (!string.IsNullOrWhiteSpace(review.EmotionalState)) reviewLines.Add($"emotional state: {OneLine(TradeReviewChoices.EmotionalStateLabel(review.EmotionalState))}");
+        var grades = new[] { ("entry", review.EntryGrade), ("management", review.ManagementGrade), ("exit", review.ExitGrade) }
+            .Where(grade => !string.IsNullOrWhiteSpace(grade.Item2))
+            .Select(grade => $"{grade.Item1} {grade.Item2}")
+            .ToArray();
+        if (grades.Length > 0) reviewLines.Add($"trader's grades (A best, D worst): {string.Join(", ", grades)}");
         if (reviewLines.Count > 0) text.Append("- Trader's review: ").Append(string.Join("; ", reviewLines)).Append('\n');
         AppendQuoted(text, "Mistakes the trader noted", review.Mistakes);
         AppendQuoted(text, "Lessons the trader noted", review.Lessons);

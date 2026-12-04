@@ -1279,6 +1279,8 @@ a.tf-notification-message:hover { color: var(--tf-blue); text-decoration: underl
   .tf-review-form-grid { grid-template-columns: minmax(0, 1fr); }
   .tf-review-field-wide { grid-column: auto; }
   .tf-review-inline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tf-review-grade-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tf-report-card-items { grid-template-columns: minmax(0, 1fr); }
   .tf-review-actions { align-items: stretch; flex-wrap: wrap; }
   .tf-review-actions > .text-secondary { flex: 1 0 100%; }
   .tf-review-actions .btn { flex: 1 1 auto; }
@@ -1797,6 +1799,13 @@ a.tf-ai-review-chip:hover { color: var(--tf-ink); }
 .tf-day-stats-flags [data-tone="warn"] .tf-day-stats-flag-mark { background: rgba(var(--tf-gold-rgb), .18); color: var(--tf-gold); }
 .tf-day-stats-flags [data-tone="ok"] .tf-day-stats-flag-mark { background: rgba(63, 185, 80, .15); color: var(--tf-green); }
 .tf-day-stats-flags [data-tone="info"] .tf-day-stats-flag-mark { background: rgba(var(--tf-blue-rgb), .15); color: var(--tf-blue); }
+.tf-report-card { display: grid; gap: 8px; margin: 0 0 14px; }
+.tf-report-card-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tf-report-card-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tf-report-card-flag { padding: 2px 9px; border: 1px solid var(--tf-line); border-radius: 999px; background: var(--tf-surface-raised); color: var(--tf-muted); font-size: var(--tf-fs-2xs); font-weight: 600; cursor: help; }
+.tf-report-card-flag[data-tone="warn"] { border-color: rgba(var(--tf-gold-rgb), .4); background: rgba(var(--tf-gold-rgb), .12); color: var(--tf-gold); }
+.tf-report-card-flag[data-tone="info"] { border-color: rgba(var(--tf-blue-rgb), .35); background: rgba(var(--tf-blue-rgb), .1); color: var(--tf-blue); }
+.tf-review-grade-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; }
 .tf-day-stats-hint { color: var(--tf-muted); font-size: var(--tf-fs-xs); }
 .tf-day-stats-pairs { display: grid; gap: 6px; margin: 0; }
 .tf-day-stats-pairs > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--tf-line); }

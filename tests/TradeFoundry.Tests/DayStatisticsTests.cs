@@ -164,18 +164,18 @@ public sealed class DayStatisticsTests
     {
         // Ten other days, each with one trade worth 10, 20, … 100.
         var history = HistoryDays(10, day => new[] { Trade(DayOpen(day), 5, 10m * (day + 1)) });
-        var trades = Enumerable.Range(0, 3).Select(index => Trade(Open.AddMinutes(10 * index), 5, 50m)).ToArray();
+        var trades = Enumerable.Range(0, 3).Select(index => Trade(Open.AddMinutes(10 * index), 5, 30m)).ToArray();
 
         var report = Build(trades, history);
 
         var net = Assert.Single(report.Comparisons, item => item.Key == "net");
-        Assert.Equal("100th percentile", net.Value);
+        Assert.Equal("85th percentile", net.Value);
         Assert.Equal("good", net.Tone);
         var count = Assert.Single(report.Comparisons, item => item.Key == "trades");
         Assert.Equal("3.0× your median", count.Value);
         Assert.Equal("warn", count.Tone);
         var size = Assert.Single(report.Comparisons, item => item.Key == "size");
-        Assert.Equal("Larger than 100%", size.Value);
+        Assert.Equal("Larger than 85%", size.Value);
     }
 
     [Fact]
@@ -188,14 +188,20 @@ public sealed class DayStatisticsTests
 
         Assert.Equal(5, report.ComparisonDayCount);
         var net = Assert.Single(report.Comparisons, item => item.Key == "net");
-        Assert.Equal("100th percentile", net.Value);
-        Assert.Equal("of 5 earlier trading days", net.Detail);
+        Assert.Equal("Best yet", net.Value);
+        Assert.Equal("above all 5 earlier trading days", net.Detail);
     }
 
     [Fact]
     public void Percentile_counts_ties_as_half()
     {
         Assert.Equal(50m, DayStatistics.Percentile(5m, new[] { 1m, 5m, 5m, 9m }));
+        // Tied with the lowest or highest of a large sample rounds to 1 or 99, never to none or all of it.
+        var sample = Enumerable.Range(1, 300).Select(value => (decimal)value).ToArray();
+        Assert.Equal(1m, DayStatistics.Percentile(1m, sample));
+        Assert.Equal(99m, DayStatistics.Percentile(300m, sample));
+        Assert.Equal(0m, DayStatistics.Percentile(0m, sample));
+        Assert.Equal(100m, DayStatistics.Percentile(301m, sample));
         Assert.Equal("1st", DayStatistics.Ordinal(1m));
         Assert.Equal("12th", DayStatistics.Ordinal(12m));
         Assert.Equal("23rd", DayStatistics.Ordinal(23m));
@@ -352,15 +358,230 @@ public sealed class DayStatisticsTests
         }
     }
 
-    private static DayStatisticsReport Build(Trade[] trades, IReadOnlyList<DailyTradeSummary>? history = null, DailyLimitSettings? limits = null)
+    [Fact]
+    public void Comparisons_name_the_extremes_instead_of_percentiles()
+    {
+        var history = HistoryDays(6, day => new[] { Trade(DayOpen(day), 5, 10m) });
+
+        var worst = Assert.Single(Build(new[] { Trade(Open, 5, -50m) }, history).Comparisons, item => item.Key == "net");
+        Assert.Equal("Worst yet", worst.Value);
+        Assert.Equal("below all 6 earlier trading days", worst.Detail);
+
+        var best = Build(new[] { Trade(Open, 5, 100m) }, history).Comparisons;
+        Assert.Equal("Best yet", Assert.Single(best, item => item.Key == "net").Value);
+        Assert.Equal("Largest yet", Assert.Single(best, item => item.Key == "size").Value);
+    }
+
+    [Fact]
+    public void Hold_time_compares_losers_with_winners_against_earlier_days()
+    {
+        var history = HistoryDays(6, day => new[] { Trade(DayOpen(day), 10, 20m), Trade(DayOpen(day).AddMinutes(20), 10, -10m) });
+
+        var hold = Assert.Single(Build(new[] { Trade(Open, 5, 20m), Trade(Open.AddMinutes(20), 20, -10m) }, history).Comparisons, item => item.Key == "hold");
+
+        Assert.Equal("Losers 4.0× winners", hold.Value);
+        Assert.Equal("usually 1.0× on 6 earlier days", hold.Detail);
+        Assert.Equal("warn", hold.Tone);
+    }
+
+    [Fact]
+    public void Loss_size_concentration_and_fees_compare_with_earlier_days()
+    {
+        var history = HistoryDays(6, day => new[] { Trade(DayOpen(day), 5, 50m, fees: 4m), Trade(DayOpen(day).AddMinutes(10), 5, -20m, fees: 4m) });
+        var today = new[] { Trade(Open, 5, -100m, fees: 4m), Trade(Open.AddMinutes(10), 5, -20m, fees: 4m), Trade(Open.AddMinutes(20), 5, 30m, fees: 4m) };
+
+        var comparisons = Build(today, history).Comparisons;
+
+        Assert.Equal("Largest yet", Assert.Single(comparisons, item => item.Key == "avg-loss").Value);
+        var oneLoss = Assert.Single(comparisons, item => item.Key == "one-loss");
+        Assert.Equal("83% of all losses", oneLoss.Value);
+        Assert.Equal("warn", oneLoss.Tone);
+        var fees = Assert.Single(comparisons, item => item.Key == "fees");
+        Assert.Equal("15% of gross", fees.Value);
+        Assert.StartsWith("usually 21%", fees.Detail);
+        Assert.Equal("neutral", fees.Tone);
+    }
+
+    [Fact]
+    public void Position_size_appears_only_when_it_moves_by_a_quarter()
+    {
+        var history = HistoryDays(6, day => new[] { Trade(DayOpen(day), 5, 10m) });
+
+        var larger = Assert.Single(Build(new[] { Make(Open, 5, 10m, quantity: 3) }, history).Comparisons, item => item.Key == "contracts");
+        Assert.Equal("3.0× your median", larger.Value);
+        Assert.Equal("warn", larger.Tone);
+        Assert.DoesNotContain(Build(new[] { Trade(Open, 5, 10m) }, history).Comparisons, item => item.Key == "contracts");
+    }
+
+    [Fact]
+    public void Market_day_compares_with_earlier_days_of_the_same_kind()
+    {
+        var history = HistoryDays(6, day => new[] { Trade(DayOpen(day), 5, day < 3 ? -20m : 40m) });
+        var marketDays = history.Select((day, index) => Market(day.Date, index < 3 ? MarketType.Range : MarketType.StrongTrend))
+            .Append(Market(Date, MarketType.Range))
+            .ToArray();
+        var trades = new[] { Trade(Open, 5, 10m) };
+
+        var report = DayStatistics.Build(new DayStatisticsInput
+        {
+            Date = Date,
+            DayTrades = trades,
+            History = history.Append(Summary(Date, trades)).ToArray(),
+            MarketDays = marketDays,
+            MarketSymbol = "ES/MES",
+            TimeZoneId = "UTC"
+        });
+
+        var market = Assert.Single(report.Comparisons, item => item.Key == "market");
+        Assert.Equal("Market · ES/MES", market.Label);
+        Assert.Equal("Range day", market.Value);
+        Assert.StartsWith("low volatility · range 0.6× ATR · 11 VWAP crosses · you average", market.Detail);
+        Assert.EndsWith("on 3 earlier range days", market.Detail);
+        Assert.Equal("warn", market.Tone);
+    }
+
+    [Fact]
+    public void Sizing_up_and_flipping_after_a_loss_are_flagged()
+    {
+        var flags = Build(new[] { Make(Open, 5, -20m), Make(Open.AddMinutes(7), 5, 10m, quantity: 2, direction: "Short") }).Flags;
+
+        Assert.Equal("1 trade sized up after a loss", Assert.Single(flags, flag => flag.Key == "size-up").Title);
+        Assert.Equal("1 direction flip after a loss", Assert.Single(flags, flag => flag.Key == "flip").Title);
+    }
+
+    [Fact]
+    public void Losing_streaks_and_rapid_fire_are_flagged()
+    {
+        var trades = Enumerable.Range(0, 5).Select(index => Trade(Open.AddMinutes(index * 3), 2, -10m)).ToArray();
+
+        var flags = Build(trades).Flags;
+
+        var streak = Assert.Single(flags, flag => flag.Key == "streak");
+        Assert.Equal("5 losers in a row", streak.Title);
+        Assert.EndsWith("stopped trading", streak.Detail);
+        Assert.Equal("info", streak.Tone);
+        Assert.Equal("5 trades in 12 minutes", Assert.Single(flags, flag => flag.Key == "rapid").Title);
+        Assert.DoesNotContain(Build(trades.Take(4).ToArray()).Flags, flag => flag.Key == "rapid");
+    }
+
+    [Fact]
+    public void Losses_past_the_stop_and_rescued_winners_use_planned_risk()
+    {
+        var pastStop = Make(Open, 5, -15m, riskPoints: 10m);
+        var rescued = Make(Open.AddMinutes(10), 5, 20m, riskPoints: 10m, mae: 8m);
+        var planned = Make(Open.AddMinutes(20), 5, -30m, reviewKey: "planned");
+        var annotations = new Dictionary<string, TradeReviewAnnotation> { ["planned"] = new() { ReviewKey = "planned", PlannedRiskCurrency = 20m } };
+
+        var flags = Build(new[] { pastStop, rescued, planned }, annotations: annotations).Flags;
+
+        var beyond = Assert.Single(flags, flag => flag.Key == "beyond-stop");
+        Assert.Equal("2 trades lost more than 1R", beyond.Title);
+        Assert.StartsWith("Worst -1.5R", beyond.Detail.Replace('−', '-'));
+        Assert.Equal("1 rescued winner", Assert.Single(flags, flag => flag.Key == "rescued").Title);
+    }
+
+    [Fact]
+    public void Weak_hours_come_from_earlier_days()
+    {
+        var history = HistoryDays(EntrySlots.MinimumTrades, day => new[] { Trade(DayOpen(day), 5, -10m) });
+
+        var flag = Assert.Single(Build(new[] { Trade(Open.AddMinutes(5), 5, -5m) }, history).Flags, flag => flag.Key == "weak-window");
+
+        Assert.Equal("1 trade in your weak hours", flag.Title);
+        Assert.StartsWith("13:30–14:00", flag.Detail);
+        Assert.Equal("warn", flag.Tone);
+        Assert.DoesNotContain(Build(new[] { Trade(Open.AddMinutes(45), 5, -5m) }, history).Flags, item => item.Key == "weak-window");
+    }
+
+    [Fact]
+    public void Process_flag_sets_the_traders_ratings_against_the_result()
+    {
+        var trades = new[] { Make(Open, 5, 40m, reviewKey: "a"), Make(Open.AddMinutes(10), 5, -10m, reviewKey: "b") };
+        var poor = new Dictionary<string, TradeReviewAnnotation>
+        {
+            ["a"] = new() { ReviewKey = "a", ProcessRating = 2, PlanAdherence = "broken", EmotionalState = "fomo", ExitGrade = "D" },
+            ["b"] = new() { ReviewKey = "b", ProcessRating = 3, PlanAdherence = "adhered", ExitGrade = "C" }
+        };
+
+        var flag = Assert.Single(Build(trades, annotations: poor).Flags, item => item.Key == "process");
+        Assert.Equal("Poor process, green day", flag.Title);
+        Assert.Contains("avg process 2.5/5 on 2 of 2 trades", flag.Detail);
+        Assert.Contains("1 broken", flag.Detail);
+        Assert.Contains("exits graded C on average", flag.Detail);
+        Assert.Contains("1 taken feeling FOMO", flag.Detail);
+        Assert.Equal("warn", flag.Tone);
+
+        var good = new Dictionary<string, TradeReviewAnnotation> { ["a"] = new() { ReviewKey = "a", ProcessRating = 5 }, ["b"] = new() { ReviewKey = "b", ProcessRating = 4 } };
+        var red = new[] { Make(Open, 5, -40m, reviewKey: "a"), Make(Open.AddMinutes(10), 5, 10m, reviewKey: "b") };
+        var goodFlag = Assert.Single(Build(red, annotations: good).Flags, item => item.Key == "process");
+        Assert.Equal("Good process, red day", goodFlag.Title);
+        Assert.Equal("ok", goodFlag.Tone);
+    }
+
+    [Fact]
+    public void Mistakes_total_the_marked_trades_and_break_down_by_starter_tag()
+    {
+        var trades = new[] { Make(Open, 5, -30m, reviewKey: "a"), Make(Open.AddMinutes(10), 5, -20m, reviewKey: "b"), Make(Open.AddMinutes(20), 5, 50m, reviewKey: "c") };
+        var annotations = new Dictionary<string, TradeReviewAnnotation>
+        {
+            ["a"] = new() { ReviewKey = "a", Tags = new[] { "Chased entry", "Opening range" } },
+            ["b"] = new() { ReviewKey = "b", Mistakes = "Moved my stop" },
+            ["c"] = new() { ReviewKey = "c", Tags = new[] { "Opening range" } }
+        };
+
+        var flag = Assert.Single(Build(trades, annotations: annotations).Flags, item => item.Key == "mistakes");
+
+        Assert.StartsWith("Mistakes: 2 trades,", flag.Title);
+        Assert.StartsWith("Chased entry ×1", flag.Detail);
+        Assert.DoesNotContain("Opening range", flag.Detail);
+        Assert.Equal("warn", flag.Tone);
+        Assert.DoesNotContain(Build(trades).Flags, item => item.Key is "mistakes" or "process");
+    }
+
+    private static DayStatisticsReport Build(Trade[] trades, IReadOnlyList<DailyTradeSummary>? history = null, DailyLimitSettings? limits = null, IReadOnlyDictionary<string, TradeReviewAnnotation>? annotations = null)
         => DayStatistics.Build(new DayStatisticsInput
         {
             Date = Date,
             DayTrades = trades,
             History = (history ?? Array.Empty<DailyTradeSummary>()).Append(Summary(Date, trades)).ToArray(),
             Limits = limits ?? new DailyLimitSettings(),
+            Annotations = annotations ?? new Dictionary<string, TradeReviewAnnotation>(),
             TimeZoneId = "UTC"
         });
+
+    private static MarketDayFeature Market(DateOnly date, MarketType type) => new()
+    {
+        TradeDate = date,
+        Symbol = "ES",
+        MarketType = type,
+        Direction = type == MarketType.Range ? MarketDirection.Neutral : MarketDirection.Up,
+        VolatilityRegime = VolatilityRegime.Low,
+        NormalizedRange = .6m,
+        VwapCrossings = 11,
+        PercentSessionAboveVwap = .5m,
+        PercentSessionBelowVwap = .5m
+    };
+
+    /// <summary>A trade with the fields the behavior flags read; gross equals net and the point value is 1.</summary>
+    private static Trade Make(DateTimeOffset entry, int minutes, decimal netPnl, int quantity = 1, string direction = "Long", decimal? riskPoints = null, decimal? mae = null, string? reviewKey = null) => new()
+    {
+        Id = Guid.NewGuid(),
+        Sequence = (int)(entry - Open).TotalMinutes,
+        Symbol = "MES",
+        Direction = direction,
+        EntryUtc = entry,
+        ExitUtc = entry.AddMinutes(minutes),
+        Quantity = quantity,
+        ClosedQuantity = quantity,
+        GrossPnl = netPnl,
+        NetPnl = netPnl,
+        InitialRiskPoints = riskPoints,
+        MaePoints = mae,
+        PointValue = 1m,
+        TickSize = .25m,
+        ReviewKey = reviewKey ?? Guid.NewGuid().ToString("N"),
+        Status = "closed"
+    };
 
     private static DailyTradeSummary[] HistoryDays(int count, Func<int, Trade[]> trades)
         => Enumerable.Range(0, count).Select(day => Summary(Date.AddDays(day - count), trades(day))).ToArray();

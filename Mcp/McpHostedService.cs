@@ -42,6 +42,8 @@ public sealed class McpHostedService(
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.WebHost.UseUrls(settings.Url.TrimEnd('/'));
+        // The main host owns the process lifetime; a second console lifetime would add its own Ctrl+C handling.
+        builder.Services.AddSingleton<IHostLifetime, OwnedHostLifetime>();
         builder.Services.AddSingleton(database);
         builder.Services.AddSingleton(analysis);
         builder.Services.AddSingleton(marketProbability);
@@ -157,5 +159,11 @@ public sealed class McpHostedService(
         await _application.StopAsync(cancellationToken);
         await _application.DisposeAsync();
         _application = null;
+    }
+
+    private sealed class OwnedHostLifetime : IHostLifetime
+    {
+        public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

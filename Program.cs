@@ -74,7 +74,14 @@ try
         currentApp = app;
         if (lastParentCommand is not null) app.Services.GetRequiredService<DesktopUpdateNotice>().Apply(lastParentCommand);
         if (parentGone) break;
-        await app.RunAsync();
+        try
+        {
+            await app.RunAsync();
+        }
+        catch (OperationCanceledException) when (app.Lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            // Asked to stop (Ctrl+C, the tray helper, a restart) before startup finished: a normal stop, not a crash.
+        }
         currentApp = null;
         await app.DisposeAsync();
         if (parentGone || !hostRestart.TryConsume()) break;

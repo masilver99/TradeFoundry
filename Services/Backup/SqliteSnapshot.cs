@@ -122,6 +122,9 @@ public static class SqliteSnapshot
         // restore elsewhere and a liability in a file that leaves it.
         if (TableHasColumn(connection, "ai_connections", "protected_credentials"))
             Execute(connection, "UPDATE ai_connections SET protected_credentials = '' WHERE protected_credentials <> ''");
+        // Social sign-ins are like ChatGPT's: re-entered after a restore.
+        if (TableHasColumn(connection, "social_accounts", "protected_credential"))
+            Execute(connection, "UPDATE social_accounts SET protected_credential = '', credential_expires_utc = NULL WHERE protected_credential <> ''");
         var publishingTokens = new Dictionary<Guid, string>();
         if (TableHasColumn(connection, "journal_publishing", "protected_token"))
         {

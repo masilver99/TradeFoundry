@@ -189,6 +189,7 @@ public sealed partial class TradeFoundryDb
         InitializeAiPrompts(connection);
         InitializeSessionPlans(connection);
         InitializeAiBriefFeedback(connection);
+        InitializeSocial(connection);
         InitializeBackup(connection);
         InitializeBrokerStatements(connection);
         InitializePatternDiscovery(connection);

@@ -26,7 +26,14 @@ public static class TradeChartImageRenderer
 
     private static readonly Lazy<string?> FontPath = new(FindFont);
 
-    public static byte[]? Render(Trade trade, IReadOnlyList<Bar> sourceBars, TimeZoneInfo zone, string intervalLabel, string title)
+    /// <summary>Extra text for a social share card: the result in the corner, a footer, and optionally no position size.</summary>
+    /// <param name="Headline">The result as shared, such as "+1.8R" or "+$240.00".</param>
+    /// <param name="Tone">Positive, negative or zero; colors the headline.</param>
+    /// <param name="Footer">Printed in the bottom corner, such as a handle or site.</param>
+    /// <param name="HideQuantity">Leave the contract count out of the entry label, for traders who don't share their size.</param>
+    public sealed record ShareCard(string Headline, int Tone, string Footer = "", bool HideQuantity = false);
+
+    public static byte[]? Render(Trade trade, IReadOnlyList<Bar> sourceBars, TimeZoneInfo zone, string intervalLabel, string title, ShareCard? card = null)
     {
         var bars = sourceBars.OrderBy(b => b.EventUtc).ToArray();
         if (bars.Length == 0) return null;
@@ -113,7 +120,7 @@ public static class TradeChartImageRenderer
         }
         Triangle(draw, entryX - slot * 0.6, entryY, pointing: "right", isLong ? Up : Down);
         labels.Add((Math.Max(Left, entryX - slot * 0.6 - 230), entryY - 10,
-            $"{(isLong ? "Buy" : "Sell")} {trade.Quantity} @ {trade.EntryPrice.ToString(CultureInfo.InvariantCulture)} {Local(trade.EntryUtc, zone)}", isLong ? Up : Down));
+            $"{(isLong ? "Buy" : "Sell")}{(card?.HideQuantity == true ? "" : $" {trade.Quantity}")} @ {trade.EntryPrice.ToString(CultureInfo.InvariantCulture)} {Local(trade.EntryUtc, zone)}", isLong ? Up : Down));
 
         draw.Draw(image);
 
@@ -123,8 +130,16 @@ public static class TradeChartImageRenderer
             try
             {
                 var text = new Drawables().Font(font).FontPointSize(15).StrokeColor(MagickColors.Transparent);
-                text.FillColor(Ink).Text(Left, 26, title);
-                text.FontPointSize(12).FillColor(Muted).Text(Width - Right - 140, 26, $"{intervalLabel} bars · {zone.Id}");
+                text.FillColor(Ink).Text(Left, card is null ? 26 : 22, title);
+                if (card is null)
+                    text.FontPointSize(12).FillColor(Muted).Text(Width - Right - 140, 26, $"{intervalLabel} bars · {zone.Id}");
+                else
+                {
+                    var headlineColor = card.Tone > 0 ? Up : card.Tone < 0 ? Down : Gold;
+                    text.FontPointSize(24).FillColor(headlineColor).TextAlignment(TextAlignment.Right).Text(Width - Right, 32, card.Headline).TextAlignment(TextAlignment.Left);
+                    var footer = string.IsNullOrWhiteSpace(card.Footer) ? $"{intervalLabel} bars · {zone.Id}" : $"{card.Footer} · {intervalLabel} bars · {zone.Id}";
+                    text.FontPointSize(11).FillColor(Muted).Text(Left, 41, footer);
+                }
                 foreach (var (y, label) in gridLabels) text.FillColor(Muted).Text(Width - Right + 8, y + 4, label);
                 var every = Math.Max(1, visible.Length / 8);
                 for (var i = 0; i < visible.Length; i += every)
@@ -174,6 +189,8 @@ public static class TradeChartImageRenderer
 
     private static string Local(DateTimeOffset utc, TimeZoneInfo zone) =>
         TimeZoneInfo.ConvertTime(utc, zone).ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+
+    internal static string? Font => FontPath.Value;
 
     private static string? FindFont()
     {

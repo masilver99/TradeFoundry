@@ -1,4 +1,10 @@
 (() => {
+  // A trade permalink (/trade/{id}) opens that trade on its day; bring it into view.
+  const focused = document.querySelector(".published-trade.is-focused");
+  if (focused) focused.scrollIntoView({ block: "start" });
+})();
+
+(() => {
   // Journal image viewer: click or press Enter on an image to open it in a zoomable popup.
   const images = [...document.querySelectorAll(".journal-content img")];
   if (!images.length || typeof HTMLDialogElement !== "function") return;

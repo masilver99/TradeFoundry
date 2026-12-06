@@ -17,6 +17,7 @@ public sealed partial class TradeFoundryDb
                 draft_json TEXT, remote_status_json TEXT, last_success_utc TEXT);
             """;
         command.ExecuteNonQuery();
+        EnsureColumn(connection, "journal_publishing", "published_index_json", "TEXT NULL");
     }
 
     public PublishingState GetPublishingState(Guid journalId)
@@ -24,14 +25,15 @@ public sealed partial class TradeFoundryDb
         var journal = GetJournal(journalId) ?? throw new InvalidOperationException("Journal was not found.");
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT settings_json, protected_token, draft_json, remote_status_json, last_success_utc FROM journal_publishing WHERE journal_id=$journal";
+        command.CommandText = "SELECT settings_json, protected_token, draft_json, remote_status_json, last_success_utc, published_index_json FROM journal_publishing WHERE journal_id=$journal";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return new(new(Title: journal.Name), "", null, null, null);
         return new(JsonSerializer.Deserialize<PublishingSettings>(reader.GetString(0), PublicationJson.Options)!, reader.GetString(1),
             reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<PublicationUpload>(reader.GetString(2), PublicationJson.Options),
             reader.IsDBNull(3) ? null : JsonSerializer.Deserialize<PublicationStatus>(reader.GetString(3), PublicationJson.Options),
-            reader.IsDBNull(4) ? null : ParseDate(reader.GetString(4)));
+            reader.IsDBNull(4) ? null : ParseDate(reader.GetString(4)),
+            reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<PublishedIndex>(reader.GetString(5), PublicationJson.Options));
     }
 
     public void SavePublishingSettings(Guid journalId, PublishingSettings settings, string protectedToken)
@@ -58,6 +60,17 @@ public sealed partial class TradeFoundryDb
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         command.Parameters.AddWithValue("$draft", JsonSerializer.Serialize(draft, PublicationJson.Options));
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Save publishing settings before creating a preview.");
+    }
+
+    /// <summary>Records which trades and days the snapshot that just went live contains.</summary>
+    public void SavePublishedIndex(Guid journalId, PublishedIndex index)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE journal_publishing SET published_index_json=$index WHERE journal_id=$journal";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.Parameters.AddWithValue("$index", JsonSerializer.Serialize(index, PublicationJson.Options));
+        command.ExecuteNonQuery();
     }
 
     public void SavePublicationStatus(Guid journalId, PublicationStatus status, bool published = false)

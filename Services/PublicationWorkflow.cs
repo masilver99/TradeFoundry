@@ -43,7 +43,9 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
     {
         var state = database.GetPublishingState(journalId);
         var status = await Request<PublicationStatus>(state, HttpMethod.Get, null, cancellationToken);
-        database.SavePublicationStatus(journalId, status, state.Draft?.Snapshot.SnapshotId == status.SnapshotId);
+        var draftIsLive = state.Draft is not null && state.Draft.Snapshot.SnapshotId == status.SnapshotId;
+        database.SavePublicationStatus(journalId, status, draftIsLive);
+        if (draftIsLive && state.Published?.SnapshotId != status.SnapshotId) database.SavePublishedIndex(journalId, PublishedIndex.From(state.Draft!.Snapshot));
     }, cancellationToken);
 
     public async Task Preview(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken) => await Locked(journalId,
@@ -51,11 +53,15 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
 
     // Skips the review step: builds a fresh snapshot and publishes it in one locked operation. The snapshot is
     // kept as the draft first, so a timed-out request can be retried as "Publish this exact snapshot".
-    public async Task PublishNow(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken) => await Locked(journalId, async () =>
+    // <paramref name="check"/> can refuse the built snapshot (returning why) before anything is sent.
+    public async Task PublishNow(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken,
+        Func<PublicationSnapshot, string?>? check = null) => await Locked(journalId, async () =>
     {
         var upload = await PrepareDraft(journalId, filter, cancellationToken);
+        if (check?.Invoke(upload.Snapshot) is { } problem) throw new InvalidOperationException(problem);
         var status = await Request<PublicationStatus>(database.GetPublishingState(journalId), HttpMethod.Put, upload, cancellationToken);
         database.SavePublicationStatus(journalId, status, published: true);
+        database.SavePublishedIndex(journalId, PublishedIndex.From(upload.Snapshot));
     }, cancellationToken);
 
     private async Task<PublicationUpload> PrepareDraft(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken)
@@ -80,6 +86,7 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
             throw new InvalidOperationException("The preview changed or no longer exists. Review the current preview before publishing.");
         var status = await Request<PublicationStatus>(state, HttpMethod.Put, state.Draft, cancellationToken);
         database.SavePublicationStatus(journalId, status, published: true);
+        database.SavePublishedIndex(journalId, PublishedIndex.From(state.Draft.Snapshot));
     }, cancellationToken);
 
     public async Task Unpublish(Guid journalId, long expectedRevision, bool resetBinding, CancellationToken cancellationToken) => await Locked(journalId, async () =>
@@ -104,20 +111,53 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
     }
 
-    private async Task<T> Request<T>(PublishingState state, HttpMethod method, object? body, CancellationToken cancellationToken)
+    /// <summary>The website's address and what its live snapshot contains. A newer, unpublished preview doesn't change it.</summary>
+    public sealed record PublishedSite(Uri SiteUrl, PublishedIndex Index);
+
+    public PublishedSite? Published(Guid journalId)
+    {
+        var state = database.GetPublishingState(journalId);
+        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken) || state.RemoteStatus?.SnapshotId is not { } live) return null;
+        // Sites published before the index was kept: the draft is the live snapshot only while their ids match.
+        var index = state.Published?.SnapshotId == live ? state.Published
+            : state.Draft?.Snapshot.SnapshotId == live ? PublishedIndex.From(state.Draft.Snapshot) : null;
+        if (index is null) return null;
+        try { return new(Destination(state.Settings.DestinationUrl), index); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The website this journal publishes to, published or not; null when publishing isn't set up.</summary>
+    public Uri? ConfiguredSite(Guid journalId)
+    {
+        var state = database.GetPublishingState(journalId);
+        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken)) return null;
+        try { return Destination(state.Settings.DestinationUrl); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>Hosts a shared image on the public website, for platforms that fetch images by URL and for link previews.</summary>
+    public async Task<ShareMediaResult> UploadShareMedia(Guid journalId, string id, ShareMediaUpload upload, CancellationToken cancellationToken)
+    {
+        PublicationValidation.ValidateShareMedia(id, upload);
+        return await Request<ShareMediaResult>(database.GetPublishingState(journalId), HttpMethod.Put, upload, cancellationToken, $"api/v1/share-media/{id}");
+    }
+
+    private async Task<T> Request<T>(PublishingState state, HttpMethod method, object? body, CancellationToken cancellationToken, string path = "api/v1/publication")
     {
         var destination = Destination(state.Settings.DestinationUrl);
         string token;
         try { token = _protector.Unprotect(state.ProtectedToken); }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException)
         { throw new InvalidOperationException("The saved publishing token cannot be read. Enter and save it again."); }
-        using var request = new HttpRequestMessage(method, new Uri(destination, "api/v1/publication"));
+        using var request = new HttpRequestMessage(method, new Uri(destination, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: PublicationJson.Options);
         using var response = await clients.CreateClient("Publication").SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized) throw new InvalidOperationException("The website rejected the publishing token. Check the saved token and server configuration.");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound && path != "api/v1/publication")
+                throw new InvalidOperationException("The public website doesn't accept shared images yet. Deploy the updated public reader.");
             if (response.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge) throw new InvalidOperationException("The website or reverse proxy rejected the upload size. Check its request body limit.");
             var message = $"Publishing request failed (HTTP {(int)response.StatusCode}).";
             try

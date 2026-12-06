@@ -26,6 +26,10 @@ public sealed class PublicationStore
                 journal_id TEXT, snapshot_id TEXT, published_utc TEXT, snapshot_json TEXT, payload_hash TEXT);
             INSERT OR IGNORE INTO publication (id, revision) VALUES (1, 0);
             CREATE TABLE IF NOT EXISTS publication_images (id TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL, content_type TEXT NOT NULL, content BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS share_media (id TEXT PRIMARY KEY, content_type TEXT NOT NULL, content BLOB NOT NULL, content_hash TEXT NOT NULL,
+                trade_id TEXT NULL, day TEXT NULL, alt TEXT NOT NULL DEFAULT '', created_utc TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS ix_share_media_trade ON share_media(trade_id, created_utc);
+            CREATE INDEX IF NOT EXISTS ix_share_media_day ON share_media(day, created_utc);
             """;
         command.ExecuteNonQuery();
     }
@@ -135,10 +139,86 @@ public sealed class PublicationStore
         using (var reader = command.ExecuteReader()) { reader.Read(); status = ReadStatus(reader); }
         if (status.Revision != request.ExpectedRevision || status.BoundJournalId is not null && status.BoundJournalId != request.JournalId)
             throw new PublicationConflictException("Publication changed or belongs to another journal. Refresh status before unpublishing.");
-        command.CommandText = "DELETE FROM publication_images; UPDATE publication SET revision=revision+1, snapshot_id=NULL, published_utc=NULL, snapshot_json=NULL, payload_hash=NULL, journal_id=$journal WHERE id=1";
+        command.CommandText = "DELETE FROM publication_images; DELETE FROM share_media; UPDATE publication SET revision=revision+1, snapshot_id=NULL, published_utc=NULL, snapshot_json=NULL, payload_hash=NULL, journal_id=$journal WHERE id=1";
         command.Parameters.AddWithValue("$journal", request.ResetBinding ? DBNull.Value : (object?)status.BoundJournalId?.ToString("D") ?? DBNull.Value);
         command.ExecuteNonQuery();
         transaction.Commit();
         return new(status.Revision + 1, request.ResetBinding ? null : status.BoundJournalId, null, null);
     }
+
+    public sealed record ShareMedia(string Id, string ContentType, byte[] Content);
+
+    /// <summary>
+    /// Stores an image shared on social media. Repeating the same ID with the same bytes succeeds, so a retry after a lost
+    /// response is safe; reusing an ID with different bytes is a conflict. Needs an active publication.
+    /// </summary>
+    public void PutShareMedia(string id, ShareMediaUpload upload)
+    {
+        PublicationValidation.ValidateShareMedia(id, upload);
+        var hash = Convert.ToHexString(SHA256.HashData(upload.Content));
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT snapshot_id IS NOT NULL FROM publication WHERE id = 1";
+        if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 1)
+            throw new InvalidOperationException("Publish the journal before sharing images through this website.");
+        command.CommandText = "SELECT content_hash FROM share_media WHERE id = $id";
+        command.Parameters.AddWithValue("$id", id);
+        if (command.ExecuteScalar() is string existing)
+        {
+            if (existing != hash) throw new PublicationConflictException("A shared image ID cannot be reused with different content.");
+            return;
+        }
+        command.CommandText = "SELECT COUNT(*) FROM share_media";
+        if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= PublicationJson.MaxShareMediaCount)
+            throw new InvalidOperationException("This website holds the maximum number of shared images. Remove old ones first.");
+        command.CommandText = "INSERT INTO share_media (id, content_type, content, content_hash, trade_id, day, alt, created_utc) VALUES ($id, $type, $content, $hash, $trade, $day, $alt, $created)";
+        command.Parameters.AddWithValue("$type", upload.ContentType);
+        command.Parameters.AddWithValue("$content", upload.Content);
+        command.Parameters.AddWithValue("$hash", hash);
+        command.Parameters.AddWithValue("$trade", (object?)upload.TradeId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$day", upload.Date is { } day ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : DBNull.Value);
+        command.Parameters.AddWithValue("$alt", upload.Alt);
+        command.Parameters.AddWithValue("$created", DateTimeOffset.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public ShareMedia? GetShareMedia(string id)
+    {
+        if (!PublicationValidation.IsShareMediaId(id)) return null;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT content_type, content FROM share_media WHERE id = $id";
+        command.Parameters.AddWithValue("$id", id);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new(id, reader.GetString(0), (byte[])reader[1]) : null;
+    }
+
+    /// <summary>The newest shared image for a trade permalink or a trading day, as (id, content type).</summary>
+    public (string Id, string ContentType)? LatestShareMedia(string? tradeId, DateOnly? day)
+    {
+        if (tradeId is null && day is null) return null;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = tradeId is not null
+            ? "SELECT id, content_type FROM share_media WHERE trade_id = $key ORDER BY created_utc DESC LIMIT 1"
+            : "SELECT id, content_type FROM share_media WHERE day = $key ORDER BY created_utc DESC LIMIT 1";
+        command.Parameters.AddWithValue("$key", tradeId ?? day!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetString(0), reader.GetString(1)) : null;
+    }
+
+    public bool DeleteShareMedia(string id)
+    {
+        if (!PublicationValidation.IsShareMediaId(id)) return false;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM share_media WHERE id = $id";
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteNonQuery() == 1;
+    }
+
+    public static string ShareMediaFileName(string id, string contentType) => id + (contentType == "image/jpeg" ? ".jpg" : ".png");
 }

@@ -173,6 +173,13 @@ WebApplication BuildApplication(bool firstStart)
     builder.Services.AddHttpClient("Publication", client => client.Timeout = TimeSpan.FromMinutes(3))
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
     builder.Services.AddSingleton<ExpenseService>();
+    builder.Services.AddHttpClient("Social", client => client.Timeout = TimeSpan.FromSeconds(90));
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.BlueskyClient>();
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.MastodonClient>(services =>
+        new TradeFoundry.Services.Social.MastodonClient(services.GetRequiredService<IHttpClientFactory>()));
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.ThreadsClient>(services =>
+        new TradeFoundry.Services.Social.ThreadsClient(services.GetRequiredService<IHttpClientFactory>(), services.GetRequiredService<TimeProvider>()));
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.SocialShareService>();
     builder.Services.AddSingleton<TradeFoundry.Services.Statements.StatementReconciliationService>();
     builder.Services.AddHttpClient("ChatGpt", client => client.Timeout = TimeSpan.FromMinutes(2))
         .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });

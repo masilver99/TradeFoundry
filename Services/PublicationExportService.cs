@@ -156,7 +156,7 @@ public sealed class PublicationExportService(TradeFoundryDb database, DailyJourn
         var days = dates.Select(date =>
         {
             var rows = trading.TryGetValue(date, out var day) ? day.CompletedTrades.Select(t => WithExecution(new PublicationTrade(t.Symbol, t.Direction, t.Quantity, t.NetPnl)
-            { Chart = chartForTrade?.Invoke(t), JournalContent = journalForTrade?.Invoke(t) ?? [], Setup = setupForTrade?.Invoke(t) }, t)).ToList() : [];
+            { Id = PublicTradeId(journal.Id, t), Chart = chartForTrade?.Invoke(t), JournalContent = journalForTrade?.Invoke(t) ?? [], Setup = setupForTrade?.Invoke(t) }, t)).ToList() : [];
             return new PublicationDay
             {
                 Date = date, NetPnl = rows.Sum(t => t.NetPnl), Trades = rows,
@@ -189,6 +189,17 @@ public sealed class PublicationExportService(TradeFoundryDb database, DailyJourn
         };
         PublicationValidation.Validate(snapshot);
         return snapshot;
+    }
+
+    /// <summary>
+    /// The trade's permalink ID on the public site. It is derived from the review key, which follows the trade through
+    /// rebuilds, so republishing keeps links that were already shared working. The hash reveals nothing about the key.
+    /// </summary>
+    public static string PublicTradeId(Guid journalId, Trade trade)
+    {
+        var identity = string.IsNullOrWhiteSpace(trade.ReviewKey) ? trade.Id.ToString("N") : trade.ReviewKey;
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"tradefoundry-public-trade:{journalId:D}:{identity}"));
+        return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
     }
 
     private static PublicationTrade WithExecution(PublicationTrade published, Trade trade) =>

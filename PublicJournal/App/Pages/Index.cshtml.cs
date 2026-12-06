@@ -22,9 +22,11 @@ public sealed class IndexModel(PublicationStore store) : PageModel
             return Redirect(date is { } day ? "/?date=" + Iso(day) : before is { } cursor ? "/?before=" + Iso(cursor) : "/");
         if (!string.IsNullOrWhiteSpace(current.Snapshot.GoogleTagScript))
             Response.Headers.ContentSecurityPolicy = PublicJournalApplication.ContentSecurityPolicy(current.Snapshot.GoogleTagScript);
+        var site = PublicJournalApplication.SiteUrl(Request);
+        var media = date is { } shownDay ? store.LatestShareMedia(null, shownDay) : null;
         Document = PublicationPresentation.Document(current.Snapshot, current.Status.PublishedUtc,
             id => $"/images/{current.Snapshot.SnapshotId:D}/{id}", "/", "/publication.css", before, date,
-            siteUrl: PublicJournalApplication.SiteUrl(Request));
+            siteUrl: site, shareImageUrl: media is { } image ? $"{site}media/{PublicationStore.ShareMediaFileName(image.Id, image.ContentType)}" : null);
         return Page();
     }
 

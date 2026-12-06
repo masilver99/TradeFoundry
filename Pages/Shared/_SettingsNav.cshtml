@@ -8,6 +8,7 @@
     <a class="@(string.IsNullOrEmpty(current) ? "active" : string.Empty)" href="@($"/journal/{Model:D}/settings")">Settings home</a>
     <a class="@(current == "journal" ? "active" : string.Empty)" href="@SettingsPath("journal")">Journal</a>
     <a href="@($"/journal/{Model:D}/publishing")">Publishing</a>
+    <a class="@(current == "social" ? "active" : string.Empty)" href="@SettingsPath("social")">Social</a>
     <a class="@(current == "instruments" ? "active" : string.Empty)" href="@SettingsPath("instruments")">Instruments</a>
     <a class="@(current == "sources" ? "active" : string.Empty)" href="@SettingsPath("sources")">Import sources</a>
     <a class="@(current == "workspace" ? "active" : string.Empty)" href="@SettingsPath("workspace")">Workspace</a>

@@ -43,7 +43,9 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
     {
         var state = database.GetPublishingState(journalId);
         var status = await Request<PublicationStatus>(state, HttpMethod.Get, null, cancellationToken);
-        database.SavePublicationStatus(journalId, status, state.Draft?.Snapshot.SnapshotId == status.SnapshotId);
+        var draftIsLive = state.Draft is not null && state.Draft.Snapshot.SnapshotId == status.SnapshotId;
+        database.SavePublicationStatus(journalId, status, draftIsLive);
+        if (draftIsLive && state.Published?.SnapshotId != status.SnapshotId) database.SavePublishedIndex(journalId, PublishedIndex.From(state.Draft!.Snapshot));
     }, cancellationToken);
 
     public async Task Preview(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken) => await Locked(journalId,
@@ -51,11 +53,15 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
 
     // Skips the review step: builds a fresh snapshot and publishes it in one locked operation. The snapshot is
     // kept as the draft first, so a timed-out request can be retried as "Publish this exact snapshot".
-    public async Task PublishNow(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken) => await Locked(journalId, async () =>
+    // <paramref name="check"/> can refuse the built snapshot (returning why) before anything is sent.
+    public async Task PublishNow(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken,
+        Func<PublicationSnapshot, string?>? check = null) => await Locked(journalId, async () =>
     {
         var upload = await PrepareDraft(journalId, filter, cancellationToken);
+        if (check?.Invoke(upload.Snapshot) is { } problem) throw new InvalidOperationException(problem);
         var status = await Request<PublicationStatus>(database.GetPublishingState(journalId), HttpMethod.Put, upload, cancellationToken);
         database.SavePublicationStatus(journalId, status, published: true);
+        database.SavePublishedIndex(journalId, PublishedIndex.From(upload.Snapshot));
     }, cancellationToken);
 
     private async Task<PublicationUpload> PrepareDraft(Guid journalId, JournalFilterScope? filter, CancellationToken cancellationToken)
@@ -80,6 +86,7 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
             throw new InvalidOperationException("The preview changed or no longer exists. Review the current preview before publishing.");
         var status = await Request<PublicationStatus>(state, HttpMethod.Put, state.Draft, cancellationToken);
         database.SavePublicationStatus(journalId, status, published: true);
+        database.SavePublishedIndex(journalId, PublishedIndex.From(state.Draft.Snapshot));
     }, cancellationToken);
 
     public async Task Unpublish(Guid journalId, long expectedRevision, bool resetBinding, CancellationToken cancellationToken) => await Locked(journalId, async () =>
@@ -104,15 +111,18 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
     }
 
-    /// <summary>The website's address and the snapshot it currently shows, when the last preview is what was published.</summary>
-    public sealed record PublishedSite(Uri SiteUrl, PublicationSnapshot Snapshot);
+    /// <summary>The website's address and what its live snapshot contains. A newer, unpublished preview doesn't change it.</summary>
+    public sealed record PublishedSite(Uri SiteUrl, PublishedIndex Index);
 
     public PublishedSite? Published(Guid journalId)
     {
         var state = database.GetPublishingState(journalId);
-        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken) || state.Draft is null
-            || state.RemoteStatus?.SnapshotId != state.Draft.Snapshot.SnapshotId) return null;
-        try { return new(Destination(state.Settings.DestinationUrl), state.Draft.Snapshot); }
+        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken) || state.RemoteStatus?.SnapshotId is not { } live) return null;
+        // Sites published before the index was kept: the draft is the live snapshot only while their ids match.
+        var index = state.Published?.SnapshotId == live ? state.Published
+            : state.Draft?.Snapshot.SnapshotId == live ? PublishedIndex.From(state.Draft.Snapshot) : null;
+        if (index is null) return null;
+        try { return new(Destination(state.Settings.DestinationUrl), index); }
         catch (InvalidOperationException) { return null; }
     }
 

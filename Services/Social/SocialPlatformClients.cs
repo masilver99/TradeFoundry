@@ -11,9 +11,14 @@ using TradeFoundry.Core;
 namespace TradeFoundry.Services.Social;
 
 /// <summary>The post to send. <paramref name="PublicImageUrl"/> is used by platforms that fetch images themselves (Threads).</summary>
-/// <param name="IdempotencyKey">Stable for the local post, so a retried request does not post twice where the platform supports it (Mastodon).</param>
+/// <param name="IdempotencyKey">Stable for the local post, so a retried request does not post twice: Mastodon's Idempotency-Key, and the seed of Bluesky's record key.</param>
+/// <param name="CreatedUtc">When the local post was created; with the idempotency key it fixes Bluesky's record key across attempts.</param>
+/// <param name="IsRetry">A later attempt at a post that may already have gone out; clients look for it before sending.</param>
+/// <param name="PendingRemoteId">What an earlier attempt left on the platform before it failed (a Threads container).</param>
+/// <param name="OnPending">Called with that id as soon as the platform returns it, so it survives a failure later in the attempt.</param>
 public sealed record SocialPublishRequest(string Text, string? LinkUrl, byte[]? Image, string? ImageContentType, string ImageAlt, string? PublicImageUrl,
-    SocialReplyTarget? Reply, string Visibility, Guid IdempotencyKey, int ImageWidth = 0, int ImageHeight = 0);
+    SocialReplyTarget? Reply, string Visibility, Guid IdempotencyKey, int ImageWidth = 0, int ImageHeight = 0,
+    DateTimeOffset? CreatedUtc = null, bool IsRetry = false, string? PendingRemoteId = null, Action<string>? OnPending = null);
 
 /// <summary>What a reply points at: the thread's first post and the post replied to. Bluesky needs both ids and content ids.</summary>
 public sealed record SocialReplyTarget(string RootId, string RootCid, string ParentId, string ParentCid);
@@ -96,6 +101,19 @@ public sealed class BlueskyClient(IHttpClientFactory clients, TimeProvider? time
         var session = await Session(account, credential, cancellationToken);
         var service = Service(account);
         var http = clients.CreateClient(SocialHttp.ClientName);
+        var recordKey = RecordKey(request.IdempotencyKey, request.CreatedUtc ?? _time.GetUtcNow());
+        if (request.IsRetry)
+        {
+            // The earlier attempt may have created the record before failing; the fixed key finds it.
+            using var existing = await http.GetAsync(new Uri(service, $"xrpc/com.atproto.repo.getRecord?repo={Uri.EscapeDataString(session.Did)}"
+                + $"&collection=app.bsky.feed.post&rkey={recordKey}"), cancellationToken);
+            if (existing.IsSuccessStatusCode)
+            {
+                var found = await SocialHttp.ReadJson(existing, Platform, cancellationToken);
+                var foundUri = SocialHttp.Required(found, "uri", Platform);
+                return new(foundUri, SocialHttp.Required(found, "cid", Platform), $"https://bsky.app/profile/{session.Handle}/post/{recordKey}");
+            }
+        }
         var record = new JsonObject
         {
             ["$type"] = "app.bsky.feed.post",
@@ -124,13 +142,29 @@ public sealed class BlueskyClient(IHttpClientFactory clients, TimeProvider? time
             };
         using var create = new HttpRequestMessage(HttpMethod.Post, new Uri(service, "xrpc/com.atproto.repo.createRecord"))
         {
-            Content = JsonContent.Create(new JsonObject { ["repo"] = session.Did, ["collection"] = "app.bsky.feed.post", ["record"] = record })
+            Content = JsonContent.Create(new JsonObject { ["repo"] = session.Did, ["collection"] = "app.bsky.feed.post", ["rkey"] = recordKey, ["record"] = record })
         };
         create.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Jwt);
         using var created = await http.SendAsync(create, cancellationToken);
         var result = await SocialHttp.ReadJson(created, Platform, cancellationToken);
         var uri = SocialHttp.Required(result, "uri", Platform);
         return new(uri, SocialHttp.Required(result, "cid", Platform), $"https://bsky.app/profile/{session.Handle}/post/{uri[(uri.LastIndexOf('/') + 1)..]}");
+    }
+
+    private const string TidAlphabet = "234567abcdefghijklmnopqrstuvwxyz";
+
+    /// <summary>
+    /// A record key in Bluesky's TID format (microseconds since 1970 and a 10-bit clock id, in sortable base32), fixed for
+    /// the local post so every attempt writes the same record: a second create fails instead of posting twice.
+    /// </summary>
+    public static string RecordKey(Guid postId, DateTimeOffset createdUtc)
+    {
+        var micros = (ulong)Math.Max(0, (createdUtc.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10) & ((1UL << 53) - 1);
+        var bytes = postId.ToByteArray();
+        var value = (micros << 10) | (ulong)((bytes[0] << 8 | bytes[1]) & 0x3FF);
+        var chars = new char[13];
+        for (var i = 12; i >= 0; i--) { chars[i] = TidAlphabet[(int)(value & 31)]; value >>= 5; }
+        return new string(chars);
     }
 
     /// <summary>Bluesky only links text that a facet marks, by UTF-8 byte range.</summary>
@@ -287,6 +321,13 @@ public sealed class ThreadsClient(IHttpClientFactory clients, TimeProvider? time
         if (string.IsNullOrWhiteSpace(account.RemoteUserId)) throw new SocialPlatformException("Check the Threads connection in Settings → Social first.");
         var http = clients.CreateClient(SocialHttp.ClientName);
         var user = Uri.EscapeDataString(account.RemoteUserId);
+        if (request.IsRetry && !string.IsNullOrEmpty(request.PendingRemoteId))
+        {
+            // An earlier attempt made a container. Publish it if it's ready, or find the post if it already went out.
+            var earlier = await ContainerStatus(http, request.PendingRemoteId, credential, cancellationToken);
+            if (earlier == "PUBLISHED") return await FindPublished(http, user, request.Text, credential, cancellationToken);
+            if (earlier == "FINISHED") return await PublishContainer(http, user, request.PendingRemoteId, credential, cancellationToken);
+        }
         var fields = new Dictionary<string, string>
         {
             ["media_type"] = request.PublicImageUrl is null ? "TEXT" : "IMAGE",
@@ -302,18 +343,43 @@ public sealed class ThreadsClient(IHttpClientFactory clients, TimeProvider? time
         if (request.Reply is { } reply) fields["reply_to_id"] = reply.ParentId;
         using var container = await http.PostAsync(new Uri(Graph, $"v1.0/{user}/threads"), new FormUrlEncodedContent(fields), cancellationToken);
         var creation = SocialHttp.Required(await SocialHttp.ReadJson(container, Platform, cancellationToken), "id", Platform);
+        request.OnPending?.Invoke(creation);
         await WaitForContainer(http, creation, credential, cancellationToken);
+        return await PublishContainer(http, user, creation, credential, cancellationToken);
+    }
+
+    private async Task<SocialPublishResult> PublishContainer(HttpClient http, string user, string creation, string credential, CancellationToken cancellationToken)
+    {
         using var publish = await http.PostAsync(new Uri(Graph, $"v1.0/{user}/threads_publish"),
             new FormUrlEncodedContent(new Dictionary<string, string> { ["creation_id"] = creation, ["access_token"] = credential }), cancellationToken);
         var id = SocialHttp.Required(await SocialHttp.ReadJson(publish, Platform, cancellationToken), "id", Platform);
+        // The post is live from here on: a failed permalink lookup must not turn it into a failure that invites a retry.
         var url = "";
         try
         {
             using var permalink = await http.GetAsync(new Uri(Graph, $"v1.0/{Uri.EscapeDataString(id)}?fields=permalink&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
             url = (await SocialHttp.ReadJson(permalink, Platform, cancellationToken))["permalink"]?.GetValue<string>() ?? "";
         }
-        catch (SocialPlatformException) { }
+        catch (Exception ex) when (ex is SocialPlatformException or InvalidOperationException or HttpRequestException or JsonException
+            || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested) { }
         return new(id, "", url);
+    }
+
+    private async Task<string?> ContainerStatus(HttpClient http, string creation, string credential, CancellationToken cancellationToken)
+    {
+        using var response = await http.GetAsync(new Uri(Graph, $"v1.0/{Uri.EscapeDataString(creation)}?fields=status,error_message&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+        if (!response.IsSuccessStatusCode) return null;
+        return (await SocialHttp.ReadJson(response, Platform, cancellationToken))["status"]?.GetValue<string>();
+    }
+
+    /// <summary>The account's recent post with exactly this text: what an attempt published before it lost the answer.</summary>
+    private async Task<SocialPublishResult> FindPublished(HttpClient http, string user, string text, string credential, CancellationToken cancellationToken)
+    {
+        using var response = await http.GetAsync(new Uri(Graph, $"v1.0/{user}/threads?fields=id,text,permalink&limit=25&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+        var posts = (await SocialHttp.ReadJson(response, Platform, cancellationToken))["data"] as JsonArray ?? new JsonArray();
+        var match = posts.OfType<JsonObject>().FirstOrDefault(post => post["text"]?.GetValue<string>() == text)
+            ?? throw new SocialPlatformException("Threads says this post was already published, but it isn't among your recent posts. Check your profile before trying again.");
+        return new(SocialHttp.Required(match, "id", Platform), "", match["permalink"]?.GetValue<string>() ?? "");
     }
 
     private async Task WaitForContainer(HttpClient http, string creation, string credential, CancellationToken cancellationToken)

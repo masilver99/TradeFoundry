@@ -120,6 +120,71 @@ public sealed class SocialSharingTests
         Assert.Equal(HttpStatusCode.OK, (await new HttpClient().GetAsync(post.LinkUrl)).StatusCode);
     }
 
+    [Fact]
+    public async Task PublishFirstSendsNothingWhenTheFilterLeavesTheTradeOut()
+    {
+        await using var host = await PublicHost.Start();
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var workflow = Workflow(data);
+        await workflow.SaveSettings(data.Journal.Id, new(host.Client.BaseAddress!.AbsoluteUri, "Public"), host.Token, default);
+        var sharing = Sharing(data, workflow);
+        var longTrade = data.Database.GetAllTrades(data.Journal.Id).Single(t => t.Direction == "Long");
+        var subject = new ShareSubject(data.Journal.Id, default, longTrade.ReviewKey);
+        var shortsOnly = new JournalFilterScope(new JournalFilter { Side = "short" }, "UTC", null, null);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => sharing.ShareAsync(new ShareRequest(subject, SocialUnits.Points, "Header", "", "none",
+            [new SharePlatformChoice(SocialPlatforms.X, true, false)], PublishFirst: true, PublishFilter: shortsOnly), default));
+        Assert.Contains("Nothing was published", error.Message);
+        var status = await host.Client.GetFromJsonAsync<PublicationStatus>("api/v1/publication", PublicationJson.Options);
+        Assert.Null(status!.SnapshotId);
+        Assert.Empty(data.Database.GetSocialPostsForTrade(data.Journal.Id, longTrade.ReviewKey));
+    }
+
+    [Fact]
+    public async Task ANewPreviewDoesNotHideLinksToTheLiveSnapshot()
+    {
+        await using var host = await PublicHost.Start();
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var workflow = Workflow(data);
+        await workflow.SaveSettings(data.Journal.Id, new(host.Client.BaseAddress!.AbsoluteUri, "Public"), host.Token, default);
+        var sharing = Sharing(data, workflow);
+        var longTrade = data.Database.GetAllTrades(data.Journal.Id).Single(t => t.Direction == "Long");
+        var subject = new ShareSubject(data.Journal.Id, default, longTrade.ReviewKey);
+
+        await workflow.PublishNow(data.Journal.Id, null, default);
+        Assert.Equal(ShareLinkState.Ready, sharing.Draft(subject).LinkState);
+
+        // A preview that leaves the trade out replaces the draft but not the live site.
+        await workflow.Preview(data.Journal.Id, new JournalFilterScope(new JournalFilter { Side = "short" }, "UTC", null, null), default);
+        Assert.Equal(ShareLinkState.Ready, sharing.Draft(subject).LinkState);
+        Assert.Equal(ShareLinkState.Ready, sharing.Draft(new ShareSubject(data.Journal.Id, new(2026, 9, 10), null)).LinkState);
+    }
+
+    [Fact]
+    public async Task WebpScreenshotsAreSharedAsPng()
+    {
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var mastodon = new FakeClient(SocialPlatforms.Mastodon);
+        var sharing = Sharing(data, Workflow(data), mastodon);
+        await sharing.SaveAccountAsync(SocialPlatforms.Mastodon, true, "", "https://mastodon.example", "token", false, SocialLinkPolicies.Never, default);
+        var trade = data.Database.GetAllTrades(data.Journal.Id).First();
+        using var source = new ImageMagick.MagickImage(ImageMagick.MagickColors.Blue, 40, 30);
+        var webp = source.ToByteArray(ImageMagick.MagickFormat.WebP);
+        var attachment = await new TradeReviewService(data.Database).SaveAttachmentAsync(data.Journal.Id, trade.ReviewKey, new MemoryStream(webp), "shot.webp", "image/webp", webp.Length, null);
+        Assert.Equal("image/webp", attachment.ContentType);
+
+        var subject = new ShareSubject(data.Journal.Id, default, trade.ReviewKey);
+        var outcome = Assert.Single(await sharing.ShareAsync(new ShareRequest(subject, SocialUnits.Points, "Header", "", $"attachment:{attachment.Id:D}",
+            [new SharePlatformChoice(SocialPlatforms.Mastodon, false, false)]), default));
+        Assert.True(outcome.Post.IsLive);
+        Assert.Equal("image/png", mastodon.Requests.Single().ImageContentType);
+        using var sent = new ImageMagick.MagickImage(mastodon.Requests.Single().Image!);
+        Assert.Equal(ImageMagick.MagickFormat.Png, sent.Format);
+    }
+
     // ------------------------------------------------------------ text
 
     [Fact]
@@ -294,6 +359,32 @@ public sealed class SocialSharingTests
         Assert.NotNull(mastodon.Requests.Last().Image);
     }
 
+    [Fact]
+    public async Task RetriesAreClaimedOnceAndLeaveInFlightPostsAlone()
+    {
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var mastodon = new FakeClient(SocialPlatforms.Mastodon) { FailNext = true };
+        var sharing = Sharing(data, Workflow(data), mastodon);
+        await sharing.SaveAccountAsync(SocialPlatforms.Mastodon, true, "", "https://mastodon.example", "token", false, SocialLinkPolicies.Never, default);
+        var day = new ShareSubject(data.Journal.Id, new(2026, 9, 10), null);
+        var failed = Assert.Single(await sharing.ShareAsync(new ShareRequest(day, SocialUnits.Currency, "Recap", "", "none",
+            [new SharePlatformChoice(SocialPlatforms.Mastodon, false, false)]), default)).Post;
+
+        // Two clicks: only the first claims the post.
+        Assert.True(data.Database.ClaimSocialPost(data.Journal.Id, failed.Id, SocialPostStatuses.Failed));
+        Assert.False(data.Database.ClaimSocialPost(data.Journal.Id, failed.Id, SocialPostStatuses.Failed));
+
+        // A post that is still being sent can't be retried until it's clearly interrupted.
+        var sending = data.Database.GetSocialPost(data.Journal.Id, failed.Id)!;
+        Assert.Equal(SocialPostStatuses.Posting, sending.Status);
+        Assert.False(sharing.CanRetry(sending));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => sharing.RetryAsync(data.Journal.Id, failed.Id, default));
+        Assert.Contains("still being sent", error.Message);
+        Assert.Single(mastodon.Requests);
+        Assert.True(sharing.CanRetry(sending with { CreatedUtc = DateTimeOffset.UtcNow - SocialShareService.InterruptedAfter - TimeSpan.FromMinutes(1) }));
+    }
+
     // ------------------------------------------------------------ platform clients
 
     [Fact]
@@ -373,6 +464,78 @@ public sealed class SocialSharingTests
         Assert.Equal("at://parent", record["reply"]!["parent"]!["uri"]!.GetValue<string>());
         Assert.Equal(link, record["facets"]![0]!["features"]![0]!["uri"]!.GetValue<string>());
         Assert.Equal("Bearer jwt", handler.Requests.Single(r => r.Path == "/xrpc/com.atproto.repo.createRecord").Headers["Authorization"]);
+        Assert.Matches("^[234567a-z]{13}$", JsonNode.Parse(handler.Requests.Single(r => r.Path == "/xrpc/com.atproto.repo.createRecord").Body!)!["rkey"]!.GetValue<string>());
+        Assert.DoesNotContain(handler.Requests, r => r.Path == "/xrpc/com.atproto.repo.getRecord");
+    }
+
+    [Fact]
+    public async Task ThreadsRetriesFinishOrFindTheEarlierPost()
+    {
+        // The permalink lookup failing after publish still reports the post as live.
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/v1.0/42/threads" => Json(HttpStatusCode.OK, """{"id":"c1"}"""),
+            "/v1.0/c1" => Json(HttpStatusCode.OK, """{"status":"FINISHED"}"""),
+            "/v1.0/42/threads_publish" => Json(HttpStatusCode.OK, """{"id":"p1"}"""),
+            "/v1.0/p1" => throw new HttpRequestException("connection reset"),
+            _ => Json(HttpStatusCode.BadRequest, """{"error":{"message":"bad"}}""")
+        });
+        var account = SocialAccount.Empty(SocialPlatforms.Threads) with { RemoteUserId = "42" };
+        string? noted = null;
+        var result = await new ThreadsClient(new Factory(handler), delay: (_, _) => Task.CompletedTask).PublishAsync(account, "token",
+            new SocialPublishRequest("Hello", null, null, null, "", null, null, "public", Guid.NewGuid(), OnPending: id => noted = id), default);
+        Assert.Equal("p1", result.RemoteId);
+        Assert.Equal("c1", noted);
+
+        // A retry with a ready container publishes it instead of making another.
+        var ready = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/v1.0/c1" => Json(HttpStatusCode.OK, """{"status":"FINISHED"}"""),
+            "/v1.0/42/threads_publish" => Json(HttpStatusCode.OK, """{"id":"p2"}"""),
+            "/v1.0/p2" => Json(HttpStatusCode.OK, """{"permalink":"https://www.threads.com/@me/post/p2"}"""),
+            _ => Json(HttpStatusCode.BadRequest, """{"error":{"message":"bad"}}""")
+        });
+        var resumed = await new ThreadsClient(new Factory(ready)).PublishAsync(account, "token",
+            new SocialPublishRequest("Hello", null, null, null, "", null, null, "public", Guid.NewGuid(), IsRetry: true, PendingRemoteId: "c1"), default);
+        Assert.Equal("p2", resumed.RemoteId);
+        Assert.DoesNotContain(ready.Requests, r => r.Path == "/v1.0/42/threads");
+
+        // A retry whose container already went out finds the post by its text.
+        var published = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/v1.0/c1" => Json(HttpStatusCode.OK, """{"status":"PUBLISHED"}"""),
+            "/v1.0/42/threads" when request.Method == HttpMethod.Get => Json(HttpStatusCode.OK,
+                """{"data":[{"id":"other","text":"Different"},{"id":"p3","text":"Hello","permalink":"https://www.threads.com/@me/post/p3"}]}"""),
+            _ => Json(HttpStatusCode.BadRequest, """{"error":{"message":"bad"}}""")
+        });
+        var found = await new ThreadsClient(new Factory(published)).PublishAsync(account, "token",
+            new SocialPublishRequest("Hello", null, null, null, "", null, null, "public", Guid.NewGuid(), IsRetry: true, PendingRemoteId: "c1"), default);
+        Assert.Equal("p3", found.RemoteId);
+        Assert.DoesNotContain(published.Requests, r => r.Path.EndsWith("threads_publish", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BlueskyUsesOneRecordKeyPerPostAndFindsItOnRetry()
+    {
+        var postId = Guid.NewGuid();
+        var created = new DateTimeOffset(2026, 9, 10, 12, 0, 0, TimeSpan.Zero);
+        var key = BlueskyClient.RecordKey(postId, created);
+        Assert.Matches("^[234567abcdefghij][234567a-z]{12}$", key);
+        Assert.Equal(key, BlueskyClient.RecordKey(postId, created));
+        Assert.NotEqual(key, BlueskyClient.RecordKey(Guid.NewGuid(), created.AddMilliseconds(1)));
+
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/xrpc/com.atproto.server.createSession" => Json(HttpStatusCode.OK, """{"accessJwt":"jwt","did":"did:plc:me","handle":"me.bsky.social"}"""),
+            "/xrpc/com.atproto.repo.getRecord" => Json(HttpStatusCode.OK, $$"""{"uri":"at://did:plc:me/app.bsky.feed.post/{{key}}","cid":"bafyfound"}"""),
+            _ => Json(HttpStatusCode.BadRequest, """{"error":"InvalidRequest","message":"should not post"}""")
+        });
+        var account = SocialAccount.Empty(SocialPlatforms.Bluesky) with { Handle = "me.bsky.social" };
+        var result = await new BlueskyClient(new Factory(handler)).PublishAsync(account, "app-password",
+            new SocialPublishRequest("Win", null, Png(), "image/png", "", null, null, "public", postId, CreatedUtc: created, IsRetry: true), default);
+        Assert.Equal("bafyfound", result.RemoteCid);
+        Assert.EndsWith($"/post/{key}", result.Url);
+        Assert.DoesNotContain(handler.Requests, r => r.Path is "/xrpc/com.atproto.repo.createRecord" or "/xrpc/com.atproto.repo.uploadBlob");
     }
 
     // ------------------------------------------------------------ helpers

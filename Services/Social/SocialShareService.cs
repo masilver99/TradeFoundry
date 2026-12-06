@@ -1,3 +1,4 @@
+using ImageMagick;
 using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
@@ -166,7 +167,7 @@ public sealed class SocialShareService
             var values = TradeValues(subject.JournalId, trade);
             var headline = Format(chosen, journal.Currency, trade.NetPnl, r, trade.AveragePoints);
             var id = PublicationExportService.PublicTradeId(subject.JournalId, trade);
-            var inSnapshot = published?.Snapshot.Days.Any(day => day.Trades.Any(t => t.Id == id)) == true;
+            var inSnapshot = published?.Index.HasTrade(id) == true;
             var instrument = string.IsNullOrWhiteSpace(trade.Instrument) ? trade.Symbol : trade.Instrument;
             var abbreviation = ZoneAbbreviation(zone, trade.EntryUtc);
             var header = $"{(IsShort(trade) ? "Short" : "Long")} {instrument} · in {Local(trade.EntryUtc, zone)} → out {Local(trade.ExitUtc!.Value, zone)} {abbreviation} · {headline}";
@@ -195,7 +196,7 @@ public sealed class SocialShareService
         var dayHeadline = Format(chosen, journal.Currency, net, rs.All(value => value is not null) ? rs.Sum(value => value!.Value) : null, trades.Sum(trade => trade.AveragePoints));
         var wins = trades.Count(trade => trade.NetPnl > 0);
         var losses = trades.Count(trade => trade.NetPnl < 0);
-        var dayInSnapshot = published?.Snapshot.Days.Any(day => day.Date == subject.Date && day.Trades.Count == trades.Count) == true;
+        var dayInSnapshot = published?.Index.HasDay(subject.Date, trades.Count) == true;
         return new ShareDraft
         {
             Subject = subject, DayTrades = trades,
@@ -312,7 +313,13 @@ public sealed class SocialShareService
         var draft = Draft(request.Subject, request.Units);
         if (request.PublishFirst && request.Platforms.Any(choice => choice.IncludeLink) && draft.LinkState == ShareLinkState.NotPublished)
         {
-            await _publishing.PublishNow(request.Subject.JournalId, request.PublishFilter, cancellationToken);
+            // Check the built snapshot before it is sent, so a filter that leaves this out publishes nothing.
+            var tradeId = draft.PublicTradeId;
+            var tradeCount = draft.DayTrades.Count;
+            var date = draft.Subject.Date;
+            await _publishing.PublishNow(request.Subject.JournalId, request.PublishFilter, cancellationToken, snapshot =>
+                (tradeId is not null ? PublishedIndex.From(snapshot).HasTrade(tradeId) : PublishedIndex.From(snapshot).HasDay(date, tradeCount)) ? null
+                    : $"Nothing was published: the journal filter ({(request.PublishFilter is { IsActive: true } filter ? filter.Summary : "entire history")}) leaves out this {(tradeId is null ? "day's trades" : "trade")}. Change the filter or publish from Publishing.");
             draft = Draft(request.Subject, request.Units);
             if (draft.LinkState != ShareLinkState.Ready)
                 throw new InvalidOperationException("The journal was published, but the public site still doesn't include this trade. Check the journal filter used for publishing.");
@@ -394,14 +401,26 @@ public sealed class SocialShareService
         return outcomes;
     }
 
-    /// <summary>Tries a failed API post again with the same text, image and thread position.</summary>
+    /// <summary>A post still marked as sending after this long was interrupted (the app stopped mid-request) and can be tried again.</summary>
+    public static readonly TimeSpan InterruptedAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>True when a post can be tried again: it failed, or it was left sending by an interrupted attempt.</summary>
+    public bool CanRetry(SocialPost post) => post.Method == SocialPostMethods.Api
+        && (post.Status == SocialPostStatuses.Failed || post.Status == SocialPostStatuses.Posting && _time.GetUtcNow() - post.CreatedUtc > InterruptedAfter);
+
+    /// <summary>
+    /// Tries a failed API post again with the same text, image and thread position. The attempt is claimed first, so it
+    /// runs once however often it is clicked, and the clients look for what an earlier attempt already posted before sending.
+    /// </summary>
     public async Task<ShareOutcome> RetryAsync(Guid journalId, Guid postId, CancellationToken cancellationToken)
     {
         var post = _database.GetSocialPost(journalId, postId) ?? throw new InvalidOperationException("That post no longer exists.");
-        if (post.Status is not (SocialPostStatuses.Failed or SocialPostStatuses.Posting) || post.Method != SocialPostMethods.Api)
-            throw new InvalidOperationException("Only failed posts can be tried again.");
+        if (!CanRetry(post)) throw new InvalidOperationException(post.Status == SocialPostStatuses.Posting
+            ? "That post is still being sent. Wait for it to finish." : "Only failed posts can be tried again.");
         var account = _database.GetSocialAccount(post.Platform);
         if (!account.UsesApi) throw new InvalidOperationException($"Connect {SocialPlatforms.Label(post.Platform)} in Settings → Social to try again.");
+        if (!_database.ClaimSocialPost(journalId, postId, post.Status)) throw new InvalidOperationException("That post is already being sent.");
+        post = post with { Status = SocialPostStatuses.Posting };
         var image = _database.GetSocialPostImage(journalId, postId);
         var thread = post.ParentId is { } parentId && post.ThreadRootId is { } rootId
             && _database.GetSocialPost(journalId, parentId) is { IsLive: true } parent && _database.GetSocialPost(journalId, rootId) is { IsLive: true } root
@@ -409,11 +428,20 @@ public sealed class SocialShareService
         string? publicImageUrl = null;
         if (post.Platform == SocialPlatforms.Threads && image is { } hosted && _publishing.Published(journalId) is not null)
         {
-            var result = await _publishing.UploadShareMedia(journalId, Guid.NewGuid().ToString("N"),
-                new ShareMediaUpload(hosted.ContentType, hosted.Content, null, null, post.ImageAlt), cancellationToken);
-            publicImageUrl = result.Url;
+            try
+            {
+                var result = await _publishing.UploadShareMedia(journalId, Guid.NewGuid().ToString("N"),
+                    new ShareMediaUpload(hosted.ContentType, hosted.Content, null, null, post.ImageAlt), cancellationToken);
+                publicImageUrl = result.Url;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException)
+            {
+                // Nothing was sent to Threads; release the claim so the post can be tried again.
+                _database.CompleteSocialPost(journalId, postId, SocialPostStatuses.Failed, error: ex.Message);
+                throw;
+            }
         }
-        return await PublishAsync(account, post, image?.Content, publicImageUrl, thread, _database.GetSocialOptions(), cancellationToken);
+        return await PublishAsync(account, post, image?.Content, publicImageUrl, thread, _database.GetSocialOptions(), cancellationToken, isRetry: true);
     }
 
     /// <summary>Records that a manually opened post went out, with its link when the trader pastes it.</summary>
@@ -464,7 +492,7 @@ public sealed class SocialShareService
     }
 
     private async Task<ShareOutcome> PublishAsync(SocialAccount account, SocialPost post, byte[]? image, string? publicImageUrl, DayThreadPosition? thread,
-        SocialOptions options, CancellationToken cancellationToken)
+        SocialOptions options, CancellationToken cancellationToken, bool isRetry = false)
     {
         try
         {
@@ -473,7 +501,8 @@ public sealed class SocialShareService
             var (width, height) = image is null ? (0, 0) : (TradeChartImageRenderer.Width, TradeChartImageRenderer.Height);
             var request = new SocialPublishRequest(post.Text, post.LinkUrl, image, post.ImageContentType, post.ImageAlt, publicImageUrl,
                 thread is null ? null : new SocialReplyTarget(thread.Root.RemoteId, thread.Root.RemoteCid, thread.Parent.RemoteId, thread.Parent.RemoteCid),
-                visibility, post.Id, width, height);
+                visibility, post.Id, width, height, post.CreatedUtc, isRetry, string.IsNullOrEmpty(post.RemoteId) ? null : post.RemoteId,
+                pending => _database.NoteSocialPostRemoteId(post.JournalId, post.Id, pending));
             var result = await Client(account.Platform).PublishAsync(account, Unprotect(account), request, cancellationToken);
             var completed = _database.CompleteSocialPost(post.JournalId, post.Id, SocialPostStatuses.Posted, result.RemoteId, result.RemoteCid, result.Url,
                 post.Error.Length > 0 ? post.Error : null, _time.GetUtcNow()) ?? post;
@@ -504,16 +533,25 @@ public sealed class SocialShareService
         {
             var attachment = _reviews.GetAttachment(draft.Subject.JournalId, attachmentId);
             if (attachment is null || attachment.ReviewKey != trade.ReviewKey) throw new InvalidOperationException("That screenshot isn't attached to this trade.");
-            if (attachment.ContentType is not ("image/png" or "image/jpeg")) throw new InvalidOperationException("Only PNG and JPEG screenshots can be shared.");
+            if (!IsShareableAttachment(attachment.ContentType)) throw new InvalidOperationException("Only PNG, JPEG and WebP screenshots can be shared.");
             var path = _reviews.GetAttachmentPath(draft.Subject.JournalId, attachment) ?? throw new InvalidOperationException("That screenshot's file is missing.");
             var bytes = File.ReadAllBytes(path);
-            if (bytes.Length > PublicationJson.MaxShareMediaBytes) throw new InvalidOperationException("That screenshot is larger than 8 MB.");
-            return (bytes, attachment.ContentType);
+            var type = attachment.ContentType;
+            if (type == "image/webp")
+            {
+                // Screenshots are stored as WebP, which the clipboard, the public site and some platforms don't take.
+                using var converted = new MagickImage(bytes) { Format = MagickFormat.Png };
+                (bytes, type) = (converted.ToByteArray(), "image/png");
+            }
+            return SocialCardRenderer.Fit(bytes, type, PublicationJson.MaxShareMediaBytes);
         }
         return (null, null);
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /// <summary>Screenshot formats that can go out with a post. WebP is converted when the post is made.</summary>
+    public static bool IsShareableAttachment(string contentType) => contentType is "image/png" or "image/jpeg" or "image/webp";
 
     private static bool IsCompleted(Trade trade) => trade.ExitUtc.HasValue && trade.Status.Equals("closed", StringComparison.OrdinalIgnoreCase);
     private static bool IsShort(Trade trade) => trade.Direction.Equals("Short", StringComparison.OrdinalIgnoreCase);

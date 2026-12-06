@@ -195,6 +195,40 @@ public sealed partial class TradeFoundryDb
         return command.ExecuteNonQuery() == 1 ? GetSocialPost(journalId, postId) : null;
     }
 
+    /// <summary>
+    /// Claims a post for another API attempt by moving it from <paramref name="expectedStatus"/> to posting. Only one caller
+    /// wins: a second click, or a retry racing a slow first attempt, gets false and sends nothing.
+    /// </summary>
+    public bool ClaimSocialPost(Guid journalId, Guid postId, string expectedStatus)
+    {
+        if (expectedStatus is not (SocialPostStatuses.Failed or SocialPostStatuses.Posting)) throw new InvalidOperationException("Unsupported post status change.");
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE social_posts SET status = 'posting', error = ''
+            WHERE id = $id AND journal_id = $journal AND status = $expected AND method = 'api'
+            """;
+        command.Parameters.AddWithValue("$expected", expectedStatus);
+        command.Parameters.AddWithValue("$id", postId.ToString("D"));
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        return command.ExecuteNonQuery() == 1;
+    }
+
+    /// <summary>
+    /// Keeps the platform's id for a post that is still being sent (a Threads container), so a retry after a failure can
+    /// finish or find that post instead of creating another.
+    /// </summary>
+    public void NoteSocialPostRemoteId(Guid journalId, Guid postId, string remoteId)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE social_posts SET remote_id = $remote WHERE id = $id AND journal_id = $journal AND status = 'posting'";
+        command.Parameters.AddWithValue("$remote", remoteId);
+        command.Parameters.AddWithValue("$id", postId.ToString("D"));
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.ExecuteNonQuery();
+    }
+
     /// <summary>Discards an entry that never went out (pending or failed), or undoes a skip. Posted entries are kept.</summary>
     public bool DiscardSocialPost(Guid journalId, Guid postId)
     {

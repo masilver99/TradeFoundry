@@ -67,7 +67,7 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
         if (!Load() || Draft is null) return NotFound();
         return await Run(async () =>
         {
-            var request = Request(header, commentary, image, platforms, links, threads, publishFirst);
+            var request = BuildRequest(header, commentary, image, platforms, links, threads, publishFirst);
             return Summarize(await sharing.ShareAsync(request, cancellationToken));
         });
     }
@@ -78,7 +78,7 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
         if (!Load() || Draft is null || !IsDay) return NotFound();
         return await Run(async () =>
         {
-            var request = Request(header, commentary, image, platforms, links, platforms, publishFirst);
+            var request = BuildRequest(header, commentary, image, platforms, links, platforms, publishFirst);
             return Summarize(await sharing.ShareDayThreadAsync(request, threadTrades ?? [], cancellationToken));
         });
     }
@@ -109,7 +109,7 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
 
     public IActionResult OnPostSkip(string tradeKey) => Act(() => { sharing.Skip(JournalId, tradeKey); return "Trade skipped. It won't be suggested for sharing."; });
 
-    private ShareRequest Request(string header, string? commentary, string? image, List<string>? platforms, List<string>? links, List<string>? threads, bool publishFirst) =>
+    private ShareRequest BuildRequest(string header, string? commentary, string? image, List<string>? platforms, List<string>? links, List<string>? threads, bool publishFirst) =>
         new(Draft!.Subject, Units ?? Draft.Units, header ?? "", commentary ?? "", image ?? "none",
             (platforms ?? []).Where(SocialPlatforms.IsValid).Select(platform => new SharePlatformChoice(platform,
                 links?.Contains(platform) == true && Draft.LinkState != ShareLinkState.NotConfigured, threads?.Contains(platform) == true)).ToArray(),
@@ -165,7 +165,7 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
         if (ReviewKey is { } key)
         {
             Posts = database.GetSocialPostsForTrade(JournalId, key);
-            Attachments = database.GetTradeReviewAttachments(JournalId, key).Where(item => item.ContentType is "image/png" or "image/jpeg").ToArray();
+            Attachments = database.GetTradeReviewAttachments(JournalId, key).Where(item => SocialShareService.IsShareableAttachment(item.ContentType)).ToArray();
         }
         else if (Date is { } date)
         {
@@ -178,6 +178,11 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
     }
 
     public SocialAccount Account(string platform) => database.GetSocialAccount(platform);
+
+    public bool CanRetry(SocialPost post) => sharing.CanRetry(post);
+
+    /// <summary>What "publish first" would publish: the current journal filter, as on the Publishing page.</summary>
+    public string PublishScope => JournalFilterRequest.Resolve(HttpContext, Journal) is { IsActive: true } filter ? $"the journal filter ({filter.Summary})" : "the entire journal history";
 
     /// <summary>The composer address for a pending manual post, replying on X when the day's thread has a known post.</summary>
     public string? ComposeUrl(SocialPost post)

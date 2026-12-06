@@ -175,7 +175,8 @@
                                     break;
                                 case ShareLinkState.NotPublished:
                                     <p class="mb-1 small text-secondary">The public site doesn't show this @(Model.IsDay ? "day" : "trade") yet.</p>
-                                    <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="publishFirst" value="true" checked /><span class="form-check-label">Publish the journal first when a link is included</span></label>
+                                    <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="publishFirst" value="true" /><span class="form-check-label">Publish the journal first when a link is included</span></label>
+                                    <p class="form-hint mb-0">This publishes a new snapshot of <strong>@Model.PublishScope</strong>, with its journal notes and images, exactly like Publish now on the Publishing page. Nothing is sent if that snapshot leaves out this @(Model.IsDay ? "day" : "trade").</p>
                                     <span data-share-link="@draft.PendingLinkUrl" hidden></span>
                                     break;
                                 default:
@@ -305,7 +306,7 @@
                                         {
                                             <a class="btn btn-sm btn-ghost-secondary" href="@($"{Model.BasePath}?handler=PostImage&postId={post.Id:D}")" target="_blank">Image</a>
                                         }
-                                        @if (post.Status is SocialPostStatuses.Failed or SocialPostStatuses.Posting && post.Method == SocialPostMethods.Api)
+                                        @if (Model.CanRetry(post))
                                         {
                                             <form method="post" action="@action("Retry")">@Html.AntiForgeryToken()<input type="hidden" name="postId" value="@post.Id" /><button class="btn btn-sm btn-primary" type="submit">Try again</button></form>
                                         }

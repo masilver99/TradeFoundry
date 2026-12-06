@@ -1,0 +1,144 @@
+@page "/journal/{journalId:guid}/settings/social"
+@model TradeFoundry.Pages.Settings.SocialSettingsModel
+@using TradeFoundry.Core
+@{
+    ViewData["Title"] = "Social sharing settings";
+    ViewData["PageKicker"] = "TRADEFOUNDRY / DATA / SETTINGS / SOCIAL";
+    ViewData["ActiveNav"] = "settings";
+    ViewData["SettingsSection"] = "social";
+    string Help(string platform) => platform switch
+    {
+        SocialPlatforms.X => "X is shared by hand: TradeFoundry copies the chart, opens X's composer with the text filled in, and you paste the image and post. Paste the post's link back to track it. This avoids X's paid API.",
+        SocialPlatforms.Bluesky => "Create an app password in Bluesky under Settings → Privacy and security → App passwords. TradeFoundry posts directly, with the chart and a clickable link.",
+        SocialPlatforms.Mastodon => "In your server's Preferences → Development, create an application with the write:statuses and write:media scopes and paste its access token.",
+        _ => "Create a Meta developer app with the Threads use case, add your Threads account as a tester and accept the invite in Threads, then generate a long-lived access token with threads_basic and threads_content_publish. TradeFoundry refreshes it before its 60 days run out. Threads downloads images from a public URL, so image posts need a published public journal."
+    };
+}
+
+@await Html.PartialAsync("_SettingsNav", Model.JournalId)
+
+@if (!string.IsNullOrWhiteSpace(Model.FlashMessage))
+{
+    <div class="alert tf-alert @(Model.FlashKind == "error" ? "error" : string.Empty)" role="status">@Model.FlashMessage</div>
+}
+
+<div class="tf-settings-intro">
+    <div>
+        <div class="tf-kicker">SOCIAL SHARING</div>
+        <h3 class="tf-settings-heading">Share trades and daily recaps</h3>
+        <p class="text-secondary mb-0">Share a completed trade from Trade Review, or a day's recap from the Daily Journal. Platforms without a saved credential, and always X, are shared by copying the chart and opening the platform's composer. These settings apply to every journal; credentials stay on this computer and are not included in backups.</p>
+    </div>
+</div>
+
+<section class="row row-cards">
+    @foreach (var account in Model.Accounts)
+    {
+        var label = SocialPlatforms.Label(account.Platform);
+        var api = SocialPlatforms.SupportsApi(account.Platform);
+        <div class="col-xl-6">
+            <div class="card tf-card h-100">
+                <div class="card-header">
+                    <div><div class="tf-kicker">@(api ? "DIRECT POSTING OR COPY & OPEN" : "COPY & OPEN")</div><h3 class="tf-card-title">@label</h3></div>
+                    @if (!account.Enabled)
+                    {
+                        <span class="badge bg-secondary-lt">Off</span>
+                    }
+                    else if (account.UsesApi)
+                    {
+                        <span class="badge bg-green-lt">Posts directly</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-blue-lt">Copy &amp; open</span>
+                    }
+                </div>
+                <div class="card-body">
+                    <p class="small text-secondary">@Help(account.Platform)</p>
+                    @if (account.HasCredential)
+                    {
+                        <dl class="tf-definition-list">
+                            <dt>Account</dt><dd>@(string.IsNullOrWhiteSpace(account.Handle) ? "Connected" : account.Handle)</dd>
+                            <dt>Post length</dt><dd>@account.EffectiveMaxCharacters characters</dd>
+                            @if (account.CredentialExpiresUtc is { } expires)
+                            {
+                                <dt>Token valid until</dt><dd>@expires.ToLocalTime().ToString("MMM d, yyyy")</dd>
+                            }
+                        </dl>
+                    }
+                    <form method="post" action="@($"{Model.BasePath}?handler=SaveAccount")" class="d-grid gap-2" autocomplete="off">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="platform" value="@account.Platform" />
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="enabled" value="true" checked="@account.Enabled" /><span class="form-check-label">Offer @label when sharing</span></label>
+                        <input type="hidden" name="enabled" value="false" />
+                        <label class="form-label mb-0">@(account.Platform == SocialPlatforms.Bluesky ? "Handle" : "Handle (optional)")
+                            <input class="form-control" name="handle" value="@account.Handle" maxlength="120" placeholder="@(account.Platform switch { SocialPlatforms.Bluesky => "name.bsky.social", SocialPlatforms.Mastodon => "@name@mastodon.social", _ => "@name" })" />
+                        </label>
+                        @if (account.Platform is SocialPlatforms.Mastodon or SocialPlatforms.Bluesky)
+                        {
+                            <label class="form-label mb-0">@(account.Platform == SocialPlatforms.Mastodon ? "Server" : "Service (leave as is unless you host your own)")
+                                <input class="form-control font-monospace" name="server" value="@account.Server" maxlength="200" placeholder="@(account.Platform == SocialPlatforms.Mastodon ? "https://mastodon.social" : "https://bsky.social")" />
+                            </label>
+                        }
+                        @if (api)
+                        {
+                            <label class="form-label mb-0">@(account.Platform switch { SocialPlatforms.Bluesky => "App password", SocialPlatforms.Mastodon => "Access token", _ => "Long-lived access token" })
+                                <input class="form-control font-monospace" type="password" name="credential" maxlength="4096" placeholder="@(account.HasCredential ? "Saved · enter a new one to replace it" : "Leave blank to share by copy & open")" />
+                            </label>
+                            @if (account.HasCredential)
+                            {
+                                <label class="form-check"><input class="form-check-input" type="checkbox" name="clearCredential" value="true" /><span class="form-check-label">Forget the saved credential and share by copy &amp; open</span></label>
+                            }
+                        }
+                        <label class="form-label mb-0">Include the public journal link
+                            <select class="form-select" name="linkPolicy">
+                                <option value="always" selected="@(account.EffectiveLinkPolicy == SocialLinkPolicies.Always)">On every post</option>
+                                <option value="summary" selected="@(account.EffectiveLinkPolicy == SocialLinkPolicies.Summary)">On daily recaps only</option>
+                                <option value="never" selected="@(account.EffectiveLinkPolicy == SocialLinkPolicies.Never)">Never</option>
+                            </select>
+                        </label>
+                        <div class="d-flex flex-wrap gap-2 mt-1">
+                            <button class="btn btn-primary" type="submit">Save @label</button>
+                        </div>
+                    </form>
+                    @if (account.HasCredential)
+                    {
+                        <form method="post" action="@($"{Model.BasePath}?handler=Test")" class="mt-2">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="platform" value="@account.Platform" />
+                            <button class="btn btn-outline-secondary" type="submit">Test connection</button>
+                        </form>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+    <div class="col-xl-6">
+        <div class="card tf-card h-100">
+            <div class="card-header"><div><div class="tf-kicker">DEFAULTS</div><h3 class="tf-card-title">Posts and cards</h3></div></div>
+            <div class="card-body">
+                <form method="post" action="@($"{Model.BasePath}?handler=SaveOptions")" class="d-grid gap-2">
+                    @Html.AntiForgeryToken()
+                    <label class="form-label mb-0">Show results as
+                        <select class="form-select" name="units">
+                            <option value="currency" selected="@(Model.Options.Units == SocialUnits.Currency)">Currency (net P&amp;L)</option>
+                            <option value="r" selected="@(Model.Options.Units == SocialUnits.R)">R multiple</option>
+                            <option value="points" selected="@(Model.Options.Units == SocialUnits.Points)">Points per contract</option>
+                        </select>
+                        <span class="form-hint">R and points cards leave out the contract count.</span>
+                    </label>
+                    <label class="form-label mb-0">Card footer
+                        <input class="form-control" name="cardFooter" value="@Model.Options.CardFooter" maxlength="80" placeholder="@("@yourhandle · trades.example.com")" />
+                    </label>
+                    <label class="form-label mb-0">Mastodon thread replies
+                        <select class="form-select" name="mastodonReplyVisibility">
+                            <option value="unlisted" selected="@(Model.Options.MastodonReplyVisibility == "unlisted")">Unlisted (keeps long recaps out of followers' timelines)</option>
+                            <option value="public" selected="@(Model.Options.MastodonReplyVisibility == "public")">Public</option>
+                            <option value="private" selected="@(Model.Options.MastodonReplyVisibility == "private")">Followers only</option>
+                        </select>
+                    </label>
+                    <div><button class="btn btn-primary" type="submit">Save defaults</button></div>
+                </form>
+            </div>
+        </div>
+    </div>
+</section>

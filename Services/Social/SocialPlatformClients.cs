@@ -1,0 +1,385 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using TradeFoundry.Core;
+
+namespace TradeFoundry.Services.Social;
+
+/// <summary>The post to send. <paramref name="PublicImageUrl"/> is used by platforms that fetch images themselves (Threads).</summary>
+/// <param name="IdempotencyKey">Stable for the local post, so a retried request does not post twice where the platform supports it (Mastodon).</param>
+public sealed record SocialPublishRequest(string Text, string? LinkUrl, byte[]? Image, string? ImageContentType, string ImageAlt, string? PublicImageUrl,
+    SocialReplyTarget? Reply, string Visibility, Guid IdempotencyKey, int ImageWidth = 0, int ImageHeight = 0);
+
+/// <summary>What a reply points at: the thread's first post and the post replied to. Bluesky needs both ids and content ids.</summary>
+public sealed record SocialReplyTarget(string RootId, string RootCid, string ParentId, string ParentCid);
+
+public sealed record SocialPublishResult(string RemoteId, string RemoteCid, string Url);
+
+/// <param name="NewCredential">A refreshed credential to store instead of the old one (Threads tokens are refreshed before they expire).</param>
+public sealed record SocialCredentialCheck(string Handle, string RemoteUserId, int? MaxCharacters, DateTimeOffset? ExpiresUtc, string? NewCredential = null);
+
+public interface ISocialPlatformClient
+{
+    string Platform { get; }
+    Task<SocialCredentialCheck> VerifyAsync(SocialAccount account, string credential, CancellationToken cancellationToken);
+    Task<SocialPublishResult> PublishAsync(SocialAccount account, string credential, SocialPublishRequest request, CancellationToken cancellationToken);
+}
+
+public sealed class SocialPlatformException(string message) : InvalidOperationException(message);
+
+internal static class SocialHttp
+{
+    public const string ClientName = "Social";
+
+    public static async Task<JsonNode> ReadJson(HttpResponseMessage response, string platform, CancellationToken cancellationToken)
+    {
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new SocialPlatformException($"{SocialPlatforms.Label(platform)} rejected the request (HTTP {(int)response.StatusCode}): {ErrorText(body)}");
+        try { return JsonNode.Parse(body) ?? throw new JsonException(); }
+        catch (JsonException) { throw new SocialPlatformException($"{SocialPlatforms.Label(platform)} returned a response TradeFoundry could not read."); }
+    }
+
+    /// <summary>The platform's own error message: Bluesky's "message", Mastodon's "error", Threads' "error.message".</summary>
+    public static string ErrorText(string body)
+    {
+        try
+        {
+            var node = JsonNode.Parse(body);
+            var text = node?["message"]?.GetValue<string>()
+                ?? (node?["error"] is JsonObject error ? error["message"]?.GetValue<string>() : node?["error"]?.GetValue<string>())
+                ?? node?["error_description"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(text)) return text.Length > 500 ? text[..500] : text;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
+        return string.IsNullOrWhiteSpace(body) ? "no details" : body.Length > 300 ? body[..300] : body;
+    }
+
+    public static string Required(JsonNode node, string name, string platform) =>
+        node[name]?.GetValue<object>()?.ToString() is { Length: > 0 } value ? value
+            : throw new SocialPlatformException($"{SocialPlatforms.Label(platform)}'s response was missing \"{name}\".");
+
+    public static Uri BaseUrl(string server, string platform)
+    {
+        var value = server.Trim();
+        if (!value.Contains("://", StringComparison.Ordinal)) value = "https://" + value;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback) || uri.UserInfo.Length > 0)
+            throw new SocialPlatformException($"Enter the {SocialPlatforms.Label(platform)} server as an HTTPS address, such as https://mastodon.social.");
+        return new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
+    }
+}
+
+/// <summary>Bluesky over the AT Protocol, signed in with an app password.</summary>
+public sealed class BlueskyClient(IHttpClientFactory clients, TimeProvider? time = null) : ISocialPlatformClient
+{
+    /// <summary>Bluesky's image blob limit.</summary>
+    public const int MaxImageBytes = 1_000_000;
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly ConcurrentDictionary<string, (string Jwt, string Did, string Handle, DateTimeOffset Expires)> _sessions = new();
+
+    public string Platform => SocialPlatforms.Bluesky;
+
+    public async Task<SocialCredentialCheck> VerifyAsync(SocialAccount account, string credential, CancellationToken cancellationToken)
+    {
+        _sessions.TryRemove(SessionKey(account), out _);
+        var session = await Session(account, credential, cancellationToken);
+        return new(session.Handle, session.Did, 300, null);
+    }
+
+    public async Task<SocialPublishResult> PublishAsync(SocialAccount account, string credential, SocialPublishRequest request, CancellationToken cancellationToken)
+    {
+        var session = await Session(account, credential, cancellationToken);
+        var service = Service(account);
+        var http = clients.CreateClient(SocialHttp.ClientName);
+        var record = new JsonObject
+        {
+            ["$type"] = "app.bsky.feed.post",
+            ["text"] = request.Text,
+            ["createdAt"] = _time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            ["langs"] = new JsonArray("en")
+        };
+        if (LinkFacets(request.Text, request.LinkUrl) is { Count: > 0 } facets) record["facets"] = facets;
+        if (request.Image is { Length: > 0 } image)
+        {
+            var (content, contentType) = SocialCardRenderer.Fit(image, request.ImageContentType ?? "image/png", MaxImageBytes);
+            using var upload = new HttpRequestMessage(HttpMethod.Post, new Uri(service, "xrpc/com.atproto.repo.uploadBlob")) { Content = new ByteArrayContent(content) };
+            upload.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            upload.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Jwt);
+            using var uploaded = await http.SendAsync(upload, cancellationToken);
+            var blob = (await SocialHttp.ReadJson(uploaded, Platform, cancellationToken))["blob"] ?? throw new SocialPlatformException("Bluesky did not return the uploaded image.");
+            var entry = new JsonObject { ["alt"] = request.ImageAlt, ["image"] = blob.DeepClone() };
+            if (request.ImageWidth > 0 && request.ImageHeight > 0) entry["aspectRatio"] = new JsonObject { ["width"] = request.ImageWidth, ["height"] = request.ImageHeight };
+            record["embed"] = new JsonObject { ["$type"] = "app.bsky.embed.images", ["images"] = new JsonArray(entry) };
+        }
+        if (request.Reply is { } reply)
+            record["reply"] = new JsonObject
+            {
+                ["root"] = new JsonObject { ["uri"] = reply.RootId, ["cid"] = reply.RootCid },
+                ["parent"] = new JsonObject { ["uri"] = reply.ParentId, ["cid"] = reply.ParentCid }
+            };
+        using var create = new HttpRequestMessage(HttpMethod.Post, new Uri(service, "xrpc/com.atproto.repo.createRecord"))
+        {
+            Content = JsonContent.Create(new JsonObject { ["repo"] = session.Did, ["collection"] = "app.bsky.feed.post", ["record"] = record })
+        };
+        create.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Jwt);
+        using var created = await http.SendAsync(create, cancellationToken);
+        var result = await SocialHttp.ReadJson(created, Platform, cancellationToken);
+        var uri = SocialHttp.Required(result, "uri", Platform);
+        return new(uri, SocialHttp.Required(result, "cid", Platform), $"https://bsky.app/profile/{session.Handle}/post/{uri[(uri.LastIndexOf('/') + 1)..]}");
+    }
+
+    /// <summary>Bluesky only links text that a facet marks, by UTF-8 byte range.</summary>
+    public static JsonArray LinkFacets(string text, string? link)
+    {
+        var facets = new JsonArray();
+        if (string.IsNullOrEmpty(link)) return facets;
+        var index = text.IndexOf(link, StringComparison.Ordinal);
+        if (index < 0) return facets;
+        var start = Encoding.UTF8.GetByteCount(text.AsSpan(0, index));
+        facets.Add(new JsonObject
+        {
+            ["index"] = new JsonObject { ["byteStart"] = start, ["byteEnd"] = start + Encoding.UTF8.GetByteCount(link) },
+            ["features"] = new JsonArray(new JsonObject { ["$type"] = "app.bsky.richtext.facet#link", ["uri"] = link })
+        });
+        return facets;
+    }
+
+    private static Uri Service(SocialAccount account) => SocialHttp.BaseUrl(string.IsNullOrWhiteSpace(account.Server) ? "https://bsky.social" : account.Server, SocialPlatforms.Bluesky);
+    private static string SessionKey(SocialAccount account) => $"{account.Server}|{account.Handle}";
+
+    private async Task<(string Jwt, string Did, string Handle, DateTimeOffset Expires)> Session(SocialAccount account, string credential, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(account.Handle)) throw new SocialPlatformException("Enter your Bluesky handle, such as name.bsky.social.");
+        var key = SessionKey(account);
+        if (_sessions.TryGetValue(key, out var cached) && cached.Expires > _time.GetUtcNow()) return cached;
+        using var response = await clients.CreateClient(SocialHttp.ClientName).PostAsJsonAsync(new Uri(Service(account), "xrpc/com.atproto.server.createSession"),
+            new { identifier = account.Handle.Trim().TrimStart('@'), password = credential }, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            throw new SocialPlatformException("Bluesky rejected the handle or app password. Create a new app password in Bluesky's Settings → Privacy and security → App passwords.");
+        var json = await SocialHttp.ReadJson(response, Platform, cancellationToken);
+        var session = (SocialHttp.Required(json, "accessJwt", Platform), SocialHttp.Required(json, "did", Platform), SocialHttp.Required(json, "handle", Platform),
+            _time.GetUtcNow().AddMinutes(10));
+        _sessions[key] = session;
+        return session;
+    }
+}
+
+/// <summary>Mastodon with an access token created in the server's Preferences → Development.</summary>
+public sealed class MastodonClient(IHttpClientFactory clients, Func<TimeSpan, CancellationToken, Task>? delay = null) : ISocialPlatformClient
+{
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
+
+    public string Platform => SocialPlatforms.Mastodon;
+
+    public async Task<SocialCredentialCheck> VerifyAsync(SocialAccount account, string credential, CancellationToken cancellationToken)
+    {
+        var server = SocialHttp.BaseUrl(account.Server, Platform);
+        var http = clients.CreateClient(SocialHttp.ClientName);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server, "api/v1/accounts/verify_credentials"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+        using var response = await http.SendAsync(request, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new SocialPlatformException("Mastodon rejected the access token. Create one in Preferences → Development with the write:statuses and write:media scopes.");
+        var me = await SocialHttp.ReadJson(response, Platform, cancellationToken);
+        int? max = null;
+        try
+        {
+            using var instance = await http.GetAsync(new Uri(server, "api/v2/instance"), cancellationToken);
+            if (instance.IsSuccessStatusCode)
+                max = (await SocialHttp.ReadJson(instance, Platform, cancellationToken))["configuration"]?["statuses"]?["max_characters"]?.GetValue<int>();
+        }
+        catch (Exception ex) when (ex is SocialPlatformException or InvalidOperationException or FormatException) { }
+        return new("@" + SocialHttp.Required(me, "acct", Platform) + "@" + server.Host, SocialHttp.Required(me, "id", Platform), max, null);
+    }
+
+    public async Task<SocialPublishResult> PublishAsync(SocialAccount account, string credential, SocialPublishRequest request, CancellationToken cancellationToken)
+    {
+        var server = SocialHttp.BaseUrl(account.Server, Platform);
+        var http = clients.CreateClient(SocialHttp.ClientName);
+        var mediaIds = new JsonArray();
+        if (request.Image is { Length: > 0 } image)
+        {
+            using var form = new MultipartFormDataContent();
+            var file = new ByteArrayContent(image);
+            file.Headers.ContentType = new MediaTypeHeaderValue(request.ImageContentType ?? "image/png");
+            form.Add(file, "file", request.ImageContentType == "image/jpeg" ? "card.jpg" : "card.png");
+            form.Add(new StringContent(request.ImageAlt), "description");
+            using var upload = new HttpRequestMessage(HttpMethod.Post, new Uri(server, "api/v2/media")) { Content = form };
+            upload.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+            using var uploaded = await http.SendAsync(upload, cancellationToken);
+            var media = await SocialHttp.ReadJson(uploaded, Platform, cancellationToken);
+            var id = SocialHttp.Required(media, "id", Platform);
+            // 202 means the server is still processing the file; a status that names it before then is rejected.
+            if (uploaded.StatusCode == HttpStatusCode.Accepted || media["url"] is null) await WaitForMedia(http, server, credential, id, cancellationToken);
+            mediaIds.Add(id);
+        }
+        var status = new JsonObject { ["status"] = request.Text, ["visibility"] = request.Visibility, ["language"] = "en" };
+        if (mediaIds.Count > 0) status["media_ids"] = mediaIds;
+        if (request.Reply is { } reply) status["in_reply_to_id"] = reply.ParentId;
+        using var post = new HttpRequestMessage(HttpMethod.Post, new Uri(server, "api/v1/statuses")) { Content = JsonContent.Create(status) };
+        post.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+        post.Headers.Add("Idempotency-Key", request.IdempotencyKey.ToString("N"));
+        using var posted = await http.SendAsync(post, cancellationToken);
+        var result = await SocialHttp.ReadJson(posted, Platform, cancellationToken);
+        return new(SocialHttp.Required(result, "id", Platform), "", result["url"]?.GetValue<string>() ?? "");
+    }
+
+    private async Task WaitForMedia(HttpClient http, Uri server, string credential, string id, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            await _delay(TimeSpan.FromSeconds(1), cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server, $"api/v1/media/{Uri.EscapeDataString(id)}"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+            using var response = await http.SendAsync(request, cancellationToken);
+            if (response.StatusCode == HttpStatusCode.OK) return;
+            if (response.StatusCode != HttpStatusCode.PartialContent) await SocialHttp.ReadJson(response, Platform, cancellationToken);
+        }
+        throw new SocialPlatformException("Mastodon is still processing the image. Try again in a minute.");
+    }
+}
+
+/// <summary>
+/// Threads through Meta's Threads API, with a long-lived access token for your own account. Threads downloads images
+/// from a public URL, so image posts need the public journal to host the card.
+/// </summary>
+public sealed class ThreadsClient(IHttpClientFactory clients, TimeProvider? time = null, Func<TimeSpan, CancellationToken, Task>? delay = null) : ISocialPlatformClient
+{
+    public static readonly Uri Graph = new("https://graph.threads.net/");
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
+
+    public string Platform => SocialPlatforms.Threads;
+
+    /// <summary>Checks the token and refreshes it when it is at least a day old, which extends it another 60 days.</summary>
+    public async Task<SocialCredentialCheck> VerifyAsync(SocialAccount account, string credential, CancellationToken cancellationToken)
+    {
+        var http = clients.CreateClient(SocialHttp.ClientName);
+        using var response = await http.GetAsync(new Uri(Graph, $"v1.0/me?fields=id,username&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+        var me = await SocialHttp.ReadJson(response, Platform, cancellationToken);
+        string? refreshed = null;
+        var expires = account.CredentialExpiresUtc;
+        var now = _time.GetUtcNow();
+        if (account.CredentialRefreshedUtc is not { } last || now - last > TimeSpan.FromDays(1))
+        {
+            try
+            {
+                using var refresh = await http.GetAsync(new Uri(Graph, $"refresh_access_token?grant_type=th_refresh_token&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+                if (refresh.IsSuccessStatusCode)
+                {
+                    var token = await SocialHttp.ReadJson(refresh, Platform, cancellationToken);
+                    refreshed = token["access_token"]?.GetValue<string>();
+                    if (token["expires_in"]?.GetValue<long>() is { } seconds) expires = now.AddSeconds(seconds);
+                }
+            }
+            catch (Exception ex) when (ex is SocialPlatformException or InvalidOperationException or FormatException) { }
+        }
+        return new("@" + SocialHttp.Required(me, "username", Platform), SocialHttp.Required(me, "id", Platform), 500, expires, refreshed);
+    }
+
+    public async Task<SocialPublishResult> PublishAsync(SocialAccount account, string credential, SocialPublishRequest request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(account.RemoteUserId)) throw new SocialPlatformException("Check the Threads connection in Settings → Social first.");
+        var http = clients.CreateClient(SocialHttp.ClientName);
+        var user = Uri.EscapeDataString(account.RemoteUserId);
+        var fields = new Dictionary<string, string>
+        {
+            ["media_type"] = request.PublicImageUrl is null ? "TEXT" : "IMAGE",
+            ["text"] = request.Text,
+            ["access_token"] = credential
+        };
+        if (request.PublicImageUrl is { } imageUrl)
+        {
+            fields["image_url"] = imageUrl;
+            if (!string.IsNullOrWhiteSpace(request.ImageAlt)) fields["alt_text"] = request.ImageAlt;
+        }
+        else if (!string.IsNullOrEmpty(request.LinkUrl)) fields["link_attachment"] = request.LinkUrl;
+        if (request.Reply is { } reply) fields["reply_to_id"] = reply.ParentId;
+        using var container = await http.PostAsync(new Uri(Graph, $"v1.0/{user}/threads"), new FormUrlEncodedContent(fields), cancellationToken);
+        var creation = SocialHttp.Required(await SocialHttp.ReadJson(container, Platform, cancellationToken), "id", Platform);
+        await WaitForContainer(http, creation, credential, cancellationToken);
+        using var publish = await http.PostAsync(new Uri(Graph, $"v1.0/{user}/threads_publish"),
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["creation_id"] = creation, ["access_token"] = credential }), cancellationToken);
+        var id = SocialHttp.Required(await SocialHttp.ReadJson(publish, Platform, cancellationToken), "id", Platform);
+        var url = "";
+        try
+        {
+            using var permalink = await http.GetAsync(new Uri(Graph, $"v1.0/{Uri.EscapeDataString(id)}?fields=permalink&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+            url = (await SocialHttp.ReadJson(permalink, Platform, cancellationToken))["permalink"]?.GetValue<string>() ?? "";
+        }
+        catch (SocialPlatformException) { }
+        return new(id, "", url);
+    }
+
+    private async Task WaitForContainer(HttpClient http, string creation, string credential, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            using var response = await http.GetAsync(new Uri(Graph, $"v1.0/{Uri.EscapeDataString(creation)}?fields=status,error_message&access_token={Uri.EscapeDataString(credential)}"), cancellationToken);
+            var state = await SocialHttp.ReadJson(response, Platform, cancellationToken);
+            switch (state["status"]?.GetValue<string>())
+            {
+                case "FINISHED" or "PUBLISHED": return;
+                case "ERROR" or "EXPIRED":
+                    throw new SocialPlatformException($"Threads could not prepare the post: {state["error_message"]?.GetValue<string>() ?? "no details"}.");
+            }
+            await _delay(TimeSpan.FromSeconds(2), cancellationToken);
+        }
+        throw new SocialPlatformException("Threads is still preparing the post. Try again in a minute.");
+    }
+}
+
+/// <summary>Web addresses that open each platform's composer with the text filled in, for posting by hand.</summary>
+public static class SocialIntents
+{
+    /// <param name="replyToUrl">X only: the post to reply to. Other platforms' composers can't be opened as a reply.</param>
+    public static string? Compose(SocialAccount account, string text, string? replyToUrl = null)
+    {
+        var encoded = Uri.EscapeDataString(text);
+        switch (account.Platform)
+        {
+            case SocialPlatforms.X:
+                var reply = XStatusId(replyToUrl) is { } id ? $"&in_reply_to={id}" : "";
+                return $"https://x.com/intent/post?text={encoded}{reply}";
+            case SocialPlatforms.Bluesky:
+                return $"https://bsky.app/intent/compose?text={encoded}";
+            case SocialPlatforms.Threads:
+                return $"https://www.threads.com/intent/post?text={encoded}";
+            case SocialPlatforms.Mastodon:
+                if (string.IsNullOrWhiteSpace(account.Server)) return null;
+                try { return $"{SocialHttp.BaseUrl(account.Server, SocialPlatforms.Mastodon)}share?text={encoded}"; }
+                catch (SocialPlatformException) { return null; }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>The numeric post id in an x.com or twitter.com status link.</summary>
+    public static string? XStatusId(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host.TrimStart('w', '.') is not ("x.com" or "twitter.com" or "mobile.twitter.com" or "mobile.x.com")) return null;
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var index = Array.IndexOf(segments, "status");
+        return index >= 0 && index + 1 < segments.Length && segments[index + 1].All(char.IsAsciiDigit) ? segments[index + 1] : null;
+    }
+
+    /// <summary>Checks that a pasted link is a post on that platform, so a stray URL isn't recorded.</summary>
+    public static bool LooksLikePost(SocialAccount account, string url)
+    {
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != "https") return false;
+        var host = uri.Host.ToLowerInvariant();
+        return account.Platform switch
+        {
+            SocialPlatforms.X => XStatusId(url) is not null,
+            SocialPlatforms.Bluesky => host == "bsky.app" && uri.AbsolutePath.Contains("/post/", StringComparison.Ordinal),
+            SocialPlatforms.Threads => host is "threads.net" or "www.threads.net" or "threads.com" or "www.threads.com",
+            SocialPlatforms.Mastodon => uri.AbsolutePath.Length > 1,
+            _ => false
+        };
+    }
+}

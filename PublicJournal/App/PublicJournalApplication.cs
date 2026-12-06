@@ -69,6 +69,24 @@ public static class PublicJournalApplication
             logger.LogInformation("Publication removed at revision {Revision}", status.Revision);
             return Results.Json(status, PublicationJson.Options);
         });
+        app.MapPut("/api/v1/share-media/{id}", async (string id, HttpContext context, PublicationStore store, ILogger<PublicationStore> logger) =>
+        {
+            var upload = await Read<ShareMediaUpload>(context);
+            store.PutShareMedia(id, upload);
+            logger.LogInformation("Shared image stored: {ShareMediaId}", id);
+            return Results.Json(new ShareMediaResult(id, $"{SiteUrl(context.Request)}media/{PublicationStore.ShareMediaFileName(id, upload.ContentType)}"), PublicationJson.Options);
+        });
+        app.MapDelete("/api/v1/share-media/{id}", (string id, PublicationStore store) =>
+            store.DeleteShareMedia(id) ? Results.NoContent() : Results.NotFound());
+        // Shared images are fetched by social platforms and link-preview crawlers, so they are cacheable.
+        app.MapGet("/media/{file}", (string file, HttpContext context, PublicationStore store) =>
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+            if (store.GetShareMedia(id) is not { } media || !string.Equals(file, PublicationStore.ShareMediaFileName(id, media.ContentType), StringComparison.Ordinal))
+                return Results.NotFound();
+            context.Response.Headers.CacheControl = "public, max-age=86400";
+            return Results.File(media.Content, media.ContentType);
+        });
         app.MapGet("/images/{snapshotId:guid}/{imageId}", (Guid snapshotId, string imageId, PublicationStore store) =>
             store.Image(snapshotId, imageId) is { } image ? Results.File(image.Content, image.ContentType) : Results.NotFound());
         app.MapRazorPages();

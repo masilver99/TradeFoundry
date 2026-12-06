@@ -2,6 +2,7 @@
 @using System.Globalization
 @using TradeFoundry.Core
 @using TradeFoundry.Services
+@inject TradeFoundry.Data.TradeFoundryDb SocialDatabase
 @{
     var review = Model.Annotation;
     var section = ((TradeFoundry.Pages.ReviewModel)ViewData["ReviewModel"]!).Section;
@@ -99,6 +100,27 @@
             {
                 <span class="tf-metric-label">Net P&amp;L</span>
                 <strong class="@(trade.NetPnl >= 0 ? "text-success" : "text-danger")" data-review-trade-pnl>@trade.NetPnl.ToString("C2", CultureInfo.CurrentCulture)</strong>
+                var socialPosts = SocialDatabase.GetSocialPostsForTrade(trade.JournalId, trade.ReviewKey);
+                var livePlatforms = socialPosts.Where(post => post.IsLive).Select(post => post.Platform).Distinct().ToArray();
+                <span class="tf-review-share">
+                    @foreach (var platform in livePlatforms)
+                    {
+                        var post = socialPosts.Last(item => item.IsLive && item.Platform == platform);
+                        if (string.IsNullOrWhiteSpace(post.RemoteUrl))
+                        {
+                            <span class="badge bg-green-lt" title="Posted">@SocialPlatforms.Label(platform)</span>
+                        }
+                        else
+                        {
+                            <a class="badge bg-green-lt" href="@post.RemoteUrl" target="_blank" rel="noopener noreferrer" title="View the post">@SocialPlatforms.Label(platform)</a>
+                        }
+                    }
+                    @if (socialPosts.Any(post => post.Status == SocialPostStatuses.Pending))
+                    {
+                        <span class="badge bg-blue-lt" title="Opened for posting by hand; confirm it on the share page">Waiting</span>
+                    }
+                    <a class="btn btn-sm btn-outline-secondary" href="@($"/journal/{trade.JournalId:D}/share?reviewKey={Uri.EscapeDataString(trade.ReviewKey)}")">@(livePlatforms.Length > 0 ? "Share again" : "Share")</a>
+                </span>
             }
             else
             {

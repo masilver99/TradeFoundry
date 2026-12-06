@@ -11,6 +11,12 @@ Everything needed to build and host the public site is in this directory:
 
 TradeFoundry's publishing UI, exporter, and integration tests remain in the main application. The public site builds using this directory as its Docker context; it does not need the rest of the repository.
 
+## Trade permalinks and shared images (schema version 7)
+
+Schema version 7 gives every published trade a stable, opaque `id` derived from its private review key. Republishing keeps the same ID, so links shared elsewhere keep working. `/trade/{id}` shows the trade's day with that trade open and describes the trade in the page's title, description and Open Graph tags. Each trade in the journal also has a **Link to this trade** link. Deploy the updated reader before publishing a schema-version-7 preview; versions 1 to 6 remain readable.
+
+TradeFoundry's social sharing stores the images it posts on the public site, so platforms that fetch images by URL (Threads) can use them, and so trade and day pages get a preview image (`og:image`, `summary_large_image`). Images are kept apart from the publication snapshot and served at `/media/{id}.png` or `.jpg` with a one-day public cache. They require an active publication, and unpublishing deletes them.
+
 ## Analytics (schema versions 5 and 6)
 
 Every publication shows trade statistics (expectancy, payoff, drawdown and recovery, streaks, green days, a result histogram and a rolling 20-trade win rate) and an Analysis section with breakdowns by setup, setup-rule adherence, symbol, direction and weekday, plus a monthly table. These are derived from the published trades, so they also appear for older snapshots.
@@ -98,6 +104,11 @@ All `/api/v1/publication` operations require `Authorization: Bearer <token>`:
 - **GET** returns `{ revision, boundJournalId, snapshotId, publishedUtc }`.
 - **PUT** accepts `application/json` containing `{ expectedRevision, snapshot }`. `snapshot` follows `Contracts/Publication.cs`; image bytes use JSON base64. Uploads are limited to 128 MiB, each PNG/JPEG/WebP image to 10 MiB. The server verifies image signatures, content node types, references, and aggregate consistency before activation. Unknown fields and unsupported schema versions are rejected.
 - **DELETE** accepts `{ expectedRevision, journalId, resetBinding: false }`. Unpublishing removes public data and image access but retains the journal binding. Explicitly setting `resetBinding: true` removes that binding too.
+
+`/api/v1/share-media/{id}`, with the same bearer token, holds shared images. `id` is 32 lowercase hexadecimal digits chosen by the client:
+
+- **PUT** accepts `{ contentType, content, tradeId?, date?, alt }`: a PNG or JPEG of at most 8 MB (base64 in JSON), optionally tied to one published trade ID or one trading day. It returns `{ id, url }` with the absolute image URL. Repeating the same ID with the same bytes succeeds; different bytes return HTTP 409. It needs an active publication and holds at most 20,000 images.
+- **DELETE** removes one image.
 
 Revisions advance on activation and unpublishing. Repeating the currently active snapshot ID with identical content succeeds without another revision, even if the first response was lost. Reusing an ID with different content, a stale revision, or a different journal returns HTTP 409. Refresh status after a timeout before retrying. After another publication or unpublishing, create a fresh preview. A first publish binds the website to that journal. To switch journals, unpublish with the reset-binding checkbox from the currently bound journal, then configure and preview the new journal.
 

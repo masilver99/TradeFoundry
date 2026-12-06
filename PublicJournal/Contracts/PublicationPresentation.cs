@@ -21,9 +21,24 @@ public static partial class PublicationPresentation
     }
 
     /// <summary>Renders the complete reader page. <paramref name="siteUrl"/> is the absolute site root (ending in "/") used for canonical and Open Graph URLs.</summary>
+    /// <param name="tradeId">A trade permalink: shows that trade's day with the trade open, and describes the trade in the page metadata.</param>
+    /// <param name="shareImageUrl">Absolute URL of the preview image for social cards, when one was shared.</param>
     public static string Document(PublicationSnapshot snapshot, DateTimeOffset? publishedUtc, Func<string, string> imageUrl,
-        string pageUrl, string styleUrl, DateOnly? before = null, DateOnly? selected = null, bool preview = false, string? siteUrl = null)
-        => new Reader(snapshot, publishedUtc, imageUrl, pageUrl, styleUrl, before, selected, preview, siteUrl).Render();
+        string pageUrl, string styleUrl, DateOnly? before = null, DateOnly? selected = null, bool preview = false, string? siteUrl = null,
+        string? tradeId = null, string? shareImageUrl = null)
+    {
+        var focus = tradeId is null ? null : FindTrade(snapshot, tradeId);
+        return new Reader(snapshot, publishedUtc, imageUrl, pageUrl, styleUrl, before, focus?.Date ?? selected, preview, siteUrl, focus?.Trade, shareImageUrl).Render();
+    }
+
+    /// <summary>The published trade with this permalink ID and its trading day.</summary>
+    public static (DateOnly Date, PublicationTrade Trade)? FindTrade(PublicationSnapshot snapshot, string tradeId)
+    {
+        foreach (var day in snapshot.Days)
+            foreach (var trade in day.Trades)
+                if (trade.Id is not null && string.Equals(trade.Id, tradeId, StringComparison.Ordinal)) return (day.Date, trade);
+        return null;
+    }
 
     /// <summary>Atom feed of the newest daily entries; every URL is absolute under <paramref name="siteUrl"/>.</summary>
     public static string Feed(PublicationSnapshot snapshot, DateTimeOffset? publishedUtc, string siteUrl, Func<string, string> imageUrl)
@@ -93,7 +108,8 @@ public static partial class PublicationPresentation
     private static string N(decimal number) => number.ToString("0.##", Inv);
 
     private sealed partial class Reader(PublicationSnapshot snapshot, DateTimeOffset? publishedUtc, Func<string, string> imageUrl,
-        string pageUrl, string styleUrl, DateOnly? before, DateOnly? selected, bool preview, string? siteUrl)
+        string pageUrl, string styleUrl, DateOnly? before, DateOnly? selected, bool preview, string? siteUrl,
+        PublicationTrade? focusTrade = null, string? shareImageUrl = null)
     {
         private readonly StringBuilder html = new();
         // Newest first: the order of the journal list, the pager and previous/next navigation.
@@ -139,18 +155,32 @@ public static partial class PublicationPresentation
         private void Head()
         {
             var day = SelectedDay;
-            var title = day is null ? snapshot.Title : $"{LongDate(day.Date)} · {snapshot.Title}";
-            var description = Description(day);
+            var title = focusTrade is { } focused && day is not null
+                ? $"{focused.Symbol} {focused.Direction} · {LongDate(day.Date)} · {snapshot.Title}"
+                : day is null ? snapshot.Title : $"{LongDate(day.Date)} · {snapshot.Title}";
+            var description = focusTrade is not null ? TradeDescription(focusTrade) : Description(day);
             html.Append($"<!doctype html><html lang=\"en\"><head>{(preview ? "" : snapshot.GoogleTagScript)}<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>{E(title)}</title><meta name=\"description\" content=\"{E(description)}\">");
-            html.Append($"<meta property=\"og:type\" content=\"{(day is null ? "website" : "article")}\"><meta property=\"og:site_name\" content=\"{E(snapshot.Title)}\"><meta property=\"og:title\" content=\"{E(title)}\"><meta property=\"og:description\" content=\"{E(description)}\"><meta name=\"twitter:card\" content=\"summary\">");
+            html.Append($"<meta property=\"og:type\" content=\"{(day is null ? "website" : "article")}\"><meta property=\"og:site_name\" content=\"{E(snapshot.Title)}\"><meta property=\"og:title\" content=\"{E(title)}\"><meta property=\"og:description\" content=\"{E(description)}\"><meta name=\"twitter:card\" content=\"{(shareImageUrl is null ? "summary" : "summary_large_image")}\">");
+            if (!preview && shareImageUrl is not null)
+                html.Append($"<meta property=\"og:image\" content=\"{E(shareImageUrl)}\"><meta name=\"twitter:image\" content=\"{E(shareImageUrl)}\">");
             if (!preview && !string.IsNullOrEmpty(siteUrl))
             {
-                var canonical = selected is { } date ? $"{siteUrl}?date={Iso(date)}" : before is { } cursor ? $"{siteUrl}?before={Iso(cursor)}" : siteUrl;
+                var canonical = focusTrade?.Id is { } permalink ? $"{siteUrl}trade/{permalink}"
+                    : selected is { } date ? $"{siteUrl}?date={Iso(date)}" : before is { } cursor ? $"{siteUrl}?before={Iso(cursor)}" : siteUrl;
                 html.Append($"<link rel=\"canonical\" href=\"{E(canonical)}\"><meta property=\"og:url\" content=\"{E(canonical)}\">");
             }
             if (!preview)
                 html.Append($"<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"alternate\" type=\"application/atom+xml\" title=\"{E(snapshot.Title)}\" href=\"/feed.xml\">");
             html.Append($"<link rel=\"stylesheet\" href=\"{E(styleUrl)}\"></head><body>");
+        }
+
+        private string TradeDescription(PublicationTrade trade)
+        {
+            var timing = trade.EntryUtc is { } entry && trade.ExitUtc is { } exit
+                ? $" · {TimeZoneInfo.ConvertTime(entry, zone).ToString("HH:mm", Inv)} → {TimeZoneInfo.ConvertTime(exit, zone).ToString("HH:mm", Inv)}"
+                : "";
+            var summary = $"{trade.Direction} {trade.Symbol} ×{trade.Quantity}{timing} · net {Money(trade.NetPnl)} after fees.";
+            return Truncate(trade.JournalContent.Count > 0 ? $"{summary} {PlainText(trade.JournalContent)}" : summary);
         }
 
         private string Description(PublicationDay? day)
@@ -523,11 +553,14 @@ public static partial class PublicationPresentation
                         ? $"<button type=\"button\" class=\"chart-button\" data-public-chart=\"{E(JsonSerializer.Serialize(chart, PublicationJson.Options))}\" data-chart-title=\"{E($"{trade.Symbol} · {trade.Direction} · {iso}")}\" data-chart-timezone=\"{E(snapshot.TimeZone)}\" data-chart-direction=\"{E(trade.Direction)}\" data-chart-pnl=\"{trade.NetPnl.ToString(Inv)}\" aria-haspopup=\"dialog\" aria-controls=\"trade-chart-dialog\" aria-label=\"View chart for {E(trade.Symbol)} {E(trade.Direction)} trade on {iso}\">View chart</button>"
                         : "<span class=\"muted\">Chart unavailable</span>";
                     var hasJournal = trade.JournalContent.Count > 0;
-                    html.Append($"<details class=\"published-trade\"{(preview ? " open" : "")}><summary><span class=\"trade-symbol\">{E(trade.Symbol)}</span><span>{E(trade.Direction)} · {trade.Quantity} qty</span><strong class=\"{Tone(trade.NetPnl)}\">{E(Money(trade.NetPnl))}</strong><span class=\"trade-journal-label\">{(hasJournal ? "Journal entry" : "No journal entry")}</span>{Timing(trade)}</summary><div class=\"trade-entry-body\">");
+                    var anchor = trade.Id is null ? "" : $" id=\"trade-{E(trade.Id)}\"";
+                    var open = preview || (focusTrade is not null && ReferenceEquals(trade, focusTrade));
+                    html.Append($"<details class=\"published-trade{(open && !preview ? " is-focused" : "")}\"{anchor}{(open ? " open" : "")}><summary><span class=\"trade-symbol\">{E(trade.Symbol)}</span><span>{E(trade.Direction)} · {trade.Quantity} qty</span><strong class=\"{Tone(trade.NetPnl)}\">{E(Money(trade.NetPnl))}</strong><span class=\"trade-journal-label\">{(hasJournal ? "Journal entry" : "No journal entry")}</span>{Timing(trade)}</summary><div class=\"trade-entry-body\">");
                     html.Append(SetupContent(trade.Setup, snapshot.SchemaVersion));
                     if (hasJournal) html.Append($"<div class=\"journal-content\">{PublicationContent.Render(trade.JournalContent, imageUrl)}</div>");
                     else html.Append("<p class=\"muted\">No trade journal entry.</p>");
-                    html.Append($"<div class=\"trade-entry-chart\">{chartButton}</div></div></details>");
+                    var permalink = trade.Id is null ? "" : $"<a class=\"trade-permalink\" href=\"{(preview ? $"#trade-{E(trade.Id)}" : $"/trade/{E(trade.Id)}")}\" aria-label=\"Link to this {E(trade.Symbol)} {E(trade.Direction)} trade\">Link to this trade</a>";
+                    html.Append($"<div class=\"trade-entry-chart\">{chartButton}{permalink}</div></div></details>");
                 }
                 html.Append("</div>");
             }

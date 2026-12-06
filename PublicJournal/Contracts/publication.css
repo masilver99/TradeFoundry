@@ -272,7 +272,9 @@ footer { padding: 40px 0; color: var(--muted); font-size: .75rem; letter-spacing
 .trade-journal-label { font-size: .8rem; opacity: .75 }
 .trade-timing { grid-column: 1 / -1; grid-row: 2; font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums }
 .trade-entry-body { border-top: 1px solid var(--line); padding: 16px }
-.trade-entry-chart { margin-top: 12px }
+.trade-entry-chart { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px }
+.trade-permalink { font-size: .9em }
+.published-trade.is-focused { border-color: currentColor; scroll-margin-top: 72px }
 .trade-entry-body .journal-content > :first-child { margin-top: 0 }
 .trade-entry-body .journal-content img { max-width: 100%; height: auto }
 

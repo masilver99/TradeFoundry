@@ -6,7 +6,7 @@ public static class PublicationValidation
 {
     public static void Validate(PublicationSnapshot snapshot)
     {
-        if (snapshot.SchemaVersion is not (1 or 2 or 3 or 4 or 5 or 6)) throw new InvalidOperationException("Unsupported publication schema version. Update the public website before publishing.");
+        if (snapshot.SchemaVersion is not (1 or 2 or 3 or 4 or 5 or 6 or 7)) throw new InvalidOperationException("Unsupported publication schema version. Update the public website before publishing.");
         if (snapshot.JournalId == Guid.Empty || snapshot.SnapshotId == Guid.Empty || snapshot.GeneratedUtc == default || snapshot.AsOfDate == default)
             throw new InvalidOperationException("Publication identity or date is missing.");
         if (string.IsNullOrWhiteSpace(snapshot.Title) || snapshot.Title.Length > 150 || snapshot.Introduction is null || snapshot.Introduction.Length > 5000
@@ -26,6 +26,7 @@ public static class PublicationValidation
                 throw new InvalidOperationException("Images must have unique IDs and valid PNG, JPEG, or WebP content, at most 10 MB each.");
         }
         var dates = new HashSet<DateOnly>();
+        var tradeIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var day in snapshot.Days)
         {
             if (day is null || day.Date == default || !dates.Add(day.Date) || day.Trades is null || day.Content is null)
@@ -51,6 +52,8 @@ public static class PublicationValidation
                 if (trade.Setup is { } setup) ValidateSetup(setup, snapshot.SchemaVersion);
                 if (trade.Chart is { } chart) ValidateChart(chart, snapshot.SchemaVersion);
                 ValidateExecution(trade, snapshot.SchemaVersion);
+                if (snapshot.SchemaVersion >= 7 ? trade.Id is null || !IsTradeId(trade.Id) || !tradeIds.Add(trade.Id) : trade.Id is not null)
+                    throw new InvalidOperationException("Schema version 7 trades need unique permalink IDs of 12 to 32 lowercase letters and digits; older schemas have none.");
             }
         }
         var months = snapshot.Days.GroupBy(d => new DateOnly(d.Date.Year, d.Date.Month, 1))
@@ -76,6 +79,23 @@ public static class PublicationValidation
             || dashboard.ProfitFactor != (loss == 0 ? (decimal?)null : profit / loss)
             || dashboard.BalanceNote is null || dashboard.BalanceNote.Length > 1000)
             throw new InvalidOperationException("Dashboard metrics do not match the published trading history.");
+    }
+
+    /// <summary>A published trade's permalink ID: 12 to 32 lowercase ASCII letters and digits.</summary>
+    public static bool IsTradeId(string? value) => value is { Length: >= 12 and <= 32 } && value.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9'));
+
+    /// <summary>A shared image's ID: 32 lowercase hexadecimal digits.</summary>
+    public static bool IsShareMediaId(string? value) => value is { Length: 32 } && value.All(c => c is (>= 'a' and <= 'f') or (>= '0' and <= '9'));
+
+    public static void ValidateShareMedia(string id, ShareMediaUpload upload)
+    {
+        if (!IsShareMediaId(id)) throw new InvalidOperationException("Shared image IDs are 32 lowercase hexadecimal digits.");
+        if (upload.Content is null || upload.Content.Length is <= 0 or > PublicationJson.MaxShareMediaBytes || upload.ContentType is not ("image/png" or "image/jpeg")
+            || !ValidImage(upload.ContentType, upload.Content))
+            throw new InvalidOperationException("Shared images must be valid PNG or JPEG files of at most 8 MB.");
+        if (upload.TradeId is not null && !IsTradeId(upload.TradeId)) throw new InvalidOperationException("Invalid trade permalink ID.");
+        if (upload.TradeId is not null && upload.Date is not null) throw new InvalidOperationException("A shared image belongs to a trade or a day, not both.");
+        if (upload.Alt is null || upload.Alt.Length > 1000) throw new InvalidOperationException("Image descriptions are limited to 1,000 characters.");
     }
 
     private static void ValidateExecution(PublicationTrade trade, int version)

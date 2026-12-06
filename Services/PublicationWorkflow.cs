@@ -104,20 +104,50 @@ public sealed class PublicationWorkflow(TradeFoundryDb database, PublicationExpo
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
     }
 
-    private async Task<T> Request<T>(PublishingState state, HttpMethod method, object? body, CancellationToken cancellationToken)
+    /// <summary>The website's address and the snapshot it currently shows, when the last preview is what was published.</summary>
+    public sealed record PublishedSite(Uri SiteUrl, PublicationSnapshot Snapshot);
+
+    public PublishedSite? Published(Guid journalId)
+    {
+        var state = database.GetPublishingState(journalId);
+        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken) || state.Draft is null
+            || state.RemoteStatus?.SnapshotId != state.Draft.Snapshot.SnapshotId) return null;
+        try { return new(Destination(state.Settings.DestinationUrl), state.Draft.Snapshot); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The website this journal publishes to, published or not; null when publishing isn't set up.</summary>
+    public Uri? ConfiguredSite(Guid journalId)
+    {
+        var state = database.GetPublishingState(journalId);
+        if (string.IsNullOrWhiteSpace(state.Settings.DestinationUrl) || string.IsNullOrEmpty(state.ProtectedToken)) return null;
+        try { return Destination(state.Settings.DestinationUrl); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>Hosts a shared image on the public website, for platforms that fetch images by URL and for link previews.</summary>
+    public async Task<ShareMediaResult> UploadShareMedia(Guid journalId, string id, ShareMediaUpload upload, CancellationToken cancellationToken)
+    {
+        PublicationValidation.ValidateShareMedia(id, upload);
+        return await Request<ShareMediaResult>(database.GetPublishingState(journalId), HttpMethod.Put, upload, cancellationToken, $"api/v1/share-media/{id}");
+    }
+
+    private async Task<T> Request<T>(PublishingState state, HttpMethod method, object? body, CancellationToken cancellationToken, string path = "api/v1/publication")
     {
         var destination = Destination(state.Settings.DestinationUrl);
         string token;
         try { token = _protector.Unprotect(state.ProtectedToken); }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException)
         { throw new InvalidOperationException("The saved publishing token cannot be read. Enter and save it again."); }
-        using var request = new HttpRequestMessage(method, new Uri(destination, "api/v1/publication"));
+        using var request = new HttpRequestMessage(method, new Uri(destination, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: PublicationJson.Options);
         using var response = await clients.CreateClient("Publication").SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized) throw new InvalidOperationException("The website rejected the publishing token. Check the saved token and server configuration.");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound && path != "api/v1/publication")
+                throw new InvalidOperationException("The public website doesn't accept shared images yet. Deploy the updated public reader.");
             if (response.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge) throw new InvalidOperationException("The website or reverse proxy rejected the upload size. Check its request body limit.");
             var message = $"Publishing request failed (HTTP {(int)response.StatusCode}).";
             try

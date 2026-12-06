@@ -103,7 +103,7 @@ public sealed class PublicationTests
         Assert.Contains("N/A", html);
         Assert.Contains("Not evaluated", html);
         Assert.Contains("Not met", html);
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 3 }));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 3)));
         service.SaveEvaluations(data.Journal.Id, attached.Association.Id, [new() { CriterionId = version.Criteria[0].Id, EvaluationState = CriterionEvaluationState.NotMet }]);
         Assert.Equal(json, JsonSerializer.Serialize(snapshot, PublicationJson.Options));
     }
@@ -114,7 +114,7 @@ public sealed class PublicationTests
         var snapshot = Snapshot();
         var html = PublicationPresentation.Document(snapshot, null, id => "/images/" + id, "/", "/style.css");
         Assert.Contains("Setup not recorded.", html);
-        var older = snapshot with { SchemaVersion = 3 };
+        var older = AsVersion(snapshot, 3);
         PublicationValidation.Validate(older);
         Assert.Contains("Setup information was not included", PublicationPresentation.Document(older, null, id => "/images/" + id, "/", "/style.css"));
         var day = snapshot.Days[0];
@@ -155,12 +155,12 @@ public sealed class PublicationTests
         Assert.DoesNotContain("PRIVATE-", json);
         string Render(bool preview) => PublicationPresentation.Document(snapshot, null, id => "/images/" + id, "/", "/style.css", preview: preview);
         var html = Render(false);
-        Assert.Contains("<details class=\"published-trade\"><summary>", html);
+        Assert.Contains($"<details class=\"published-trade\" id=\"trade-{published.Id}\"><summary>", html);
         Assert.Contains("<strong>Journal &lt;script&gt;text&lt;/script&gt;</strong>", html);
         Assert.Contains("/images/" + image.Id.ToString("N"), html);
         Assert.Contains("No trade journal entry.", html);
-        Assert.Contains("<details class=\"published-trade\" open>", Render(true));
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 2 }));
+        Assert.Contains($"<details class=\"published-trade\" id=\"trade-{published.Id}\" open>", Render(true));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 2)));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Images = [] }));
         data.Database.SaveTradeReview(data.Journal.Id, trades[0].ReviewKey, new TradeReviewPatch { ExpectedRevision = saved.Annotation.Revision, ReviewNote = "Changed after preview" });
         Assert.Equal(json, JsonSerializer.Serialize(snapshot, PublicationJson.Options));
@@ -178,7 +178,7 @@ public sealed class PublicationTests
     [InlineData(3)]
     public void OlderSnapshotsRemainReadableWithoutTradeJournalEntries(int version)
     {
-        var snapshot = Snapshot() with { SchemaVersion = version };
+        var snapshot = AsVersion(Snapshot(), version);
         PublicationValidation.Validate(snapshot);
         var restored = JsonSerializer.Deserialize<PublicationSnapshot>(JsonSerializer.Serialize(snapshot, PublicationJson.Options).Replace("\"journalContent\":[],", "").Replace(",\"journalContent\":[]", ""), PublicationJson.Options)!;
         Assert.Empty(restored.Days[0].Trades[0].JournalContent);
@@ -212,7 +212,7 @@ public sealed class PublicationTests
         Assert.Null(new PublicationExportService(data.Database, new(data.Database)).Build(data.Journal.Id, new(Title: "Public")).TearSheet);
         var trade = Assert.Single(Assert.Single(snapshot.Days).Trades);
         var chart = Assert.IsType<PublicationTradeChart>(trade.Chart);
-        Assert.Equal(6, snapshot.SchemaVersion);
+        Assert.Equal(7, snapshot.SchemaVersion);
         // Schema 5 carries the exact executions alongside the bar-anchored chart markers.
         Assert.Equal(start.AddMinutes(201), trade.EntryUtc);
         Assert.Equal(start.AddMinutes(222), trade.ExitUtc);
@@ -260,7 +260,7 @@ public sealed class PublicationTests
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(WithChart(chart with { Exit = new(1300, 100) })));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(WithChart(chart with { Bars = [new(1000, 100, 99, 98, 101, 50)] })));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(WithChart(chart with { Interval = "1m" })));
-        var legacy = snapshot with { SchemaVersion = 1 };
+        var legacy = AsVersion(snapshot, 1);
         PublicationValidation.Validate(legacy);
         var html = PublicationPresentation.Document(legacy, null, _ => "", "/", "/publication.css");
         Assert.Contains("Chart unavailable", html);
@@ -889,21 +889,21 @@ public sealed class PublicationTests
         var day = snapshot.Days[0];
         var exact = day.Trades[0] with { EntryUtc = new(2026, 7, 1, 4, 0, 0, TimeSpan.Zero), ExitUtc = new(2026, 7, 1, 12, 0, 0, TimeSpan.Zero), EntryPrice = 1, ExitPrice = 2 };
         PublicationValidation.Validate(snapshot with { Days = [day with { Trades = [exact] }] });
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 4, Days = [day with { Trades = [exact] }] }));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot with { Days = [day with { Trades = [exact] }] }, 4)));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Days = [day with { Trades = [exact with { EntryUtc = exact.ExitUtc!.Value.AddMinutes(1) }] }] }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Days = [day with { Trades = [exact with { ExitPrice = null }] }] }));
         var withBalance = snapshot.Months.Select(m => m with { OpeningBalance = 1000 }).ToList();
         PublicationValidation.Validate(snapshot with { Months = withBalance });
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 4, Months = withBalance }));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 4) with { Months = withBalance }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Months = [snapshot.Months[0] with { NetPnl = 1, OpeningBalance = 1000 }] }));
         var benchmark = new PublicationBenchmark { Symbol = "SPY", Points = [new(new(2026, 6, 30), 100), new(new(2026, 7, 1), 101)] };
         PublicationValidation.Validate(snapshot with { Benchmark = benchmark });
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 4, Benchmark = benchmark }));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 4) with { Benchmark = benchmark }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Benchmark = benchmark with { Points = [.. benchmark.Points.AsEnumerable().Reverse()] } }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Benchmark = benchmark with { Points = [new(new(2026, 7, 1), 0)] } }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { TearSheet = [new("Risk", "", [new("Sharpe", "—", "", "muted")])] }));
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 4, TearSheet = [new("Risk", "", [new("Sharpe", "1", "")])] }));
-        var legacy = snapshot with { SchemaVersion = 4 };
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 4) with { TearSheet = [new("Risk", "", [new("Sharpe", "1", "")])] }));
+        var legacy = AsVersion(snapshot, 4);
         var json = JsonSerializer.Serialize(legacy, PublicationJson.Options);
         Assert.DoesNotContain("openingBalance", json);
         Assert.DoesNotContain("benchmark", json);
@@ -930,7 +930,7 @@ public sealed class PublicationTests
         var trades = new[] { Heat(500, 50, start), Heat(100, 200, start.AddMinutes(10)), Heat(-40, null, start.AddDays(1)) };
         var snapshot = PublicationExportService.BuildSnapshot(journal, trades, new(), new Dictionary<DateOnly, List<PublicationNode>>(), [], new(Title: "Heat"), start.AddDays(2));
 
-        Assert.Equal(6, snapshot.SchemaVersion);
+        Assert.Equal(7, snapshot.SchemaVersion);
         Assert.Equal(-50m, snapshot.Days[0].IntradayLow);
         Assert.Null(snapshot.Days[1].IntradayLow);
         var restored = JsonSerializer.Deserialize<PublicationSnapshot>(JsonSerializer.Serialize(snapshot, PublicationJson.Options), PublicationJson.Options)!;
@@ -942,11 +942,11 @@ public sealed class PublicationTests
         Assert.DoesNotContain(System.Net.WebUtility.HtmlEncode("Mar 3, 2026 · Net"), html);
 
         var day = snapshot.Days[0];
-        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { SchemaVersion = 5 }));
+        Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(AsVersion(snapshot, 5)));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Days = [day with { IntradayLow = 10 }, snapshot.Days[1]] }));
         Assert.Throws<InvalidOperationException>(() => PublicationValidation.Validate(snapshot with { Days = [day, snapshot.Days[1] with { IntradayLow = -20 }] }));
 
-        var withoutLows = snapshot with { SchemaVersion = 5, Days = snapshot.Days.Select(d => d with { IntradayLow = null }).ToList() };
+        var withoutLows = AsVersion(snapshot with { Days = snapshot.Days.Select(d => d with { IntradayLow = null }).ToList() }, 5);
         PublicationValidation.Validate(withoutLows);
         var legacyJson = JsonSerializer.Serialize(withoutLows, PublicationJson.Options);
         Assert.DoesNotContain("intradayLow", legacyJson);
@@ -976,6 +976,13 @@ public sealed class PublicationTests
     [InlineData("https://example.com/?secret=x")]
     [InlineData("file:///C:/data")]
     public void PublishingRejectsUnsafeDestinations(string url) => Assert.Throws<InvalidOperationException>(() => PublicationWorkflow.Destination(url));
+
+    /// <summary>The snapshot as an older schema would carry it: no trade permalink IDs (schema 7).</summary>
+    private static PublicationSnapshot AsVersion(PublicationSnapshot snapshot, int version) => snapshot with
+    {
+        SchemaVersion = version,
+        Days = snapshot.Days.Select(d => d with { Trades = d.Trades.Select(t => t with { Id = null }).ToList() }).ToList()
+    };
 
     private static int Count(string text, string fragment) => text.Split(fragment).Length - 1;
     private static byte[] TestImageBytes()

@@ -1,0 +1,333 @@
+@page "/journal/{journalId:guid}/share"
+@model TradeFoundry.Pages.ShareModel
+@using System.Globalization
+@using TradeFoundry.Core
+@using TradeFoundry.Services.Social
+@{
+    ViewData["Title"] = Model.IsDay ? "Share day recap" : "Share trade";
+    ViewData["PageKicker"] = Model.IsDay ? "TRADEFOUNDRY / REVIEW / SHARE DAY" : "TRADEFOUNDRY / REVIEW / SHARE TRADE";
+    ViewData["ActiveNav"] = "review";
+    var draft = Model.Draft;
+    var dateKey = Model.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+    var reviewUrl = $"/journal/{Model.JournalId:D}/review?date={dateKey}" + (Model.ReviewKey is { } focus ? $"&focus={Uri.EscapeDataString(focus)}" : "");
+    var highlighted = (Model.HighlightPosts ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+    var action = (string handler) => $"{Model.BasePath}?handler={handler}&{Model.SubjectQuery}" + (Model.Units is null ? "" : $"&units={Uri.EscapeDataString(Model.Units)}");
+    string StatusBadge(SocialPost post) => post.Status switch
+    {
+        SocialPostStatuses.Posted => "bg-green-lt",
+        SocialPostStatuses.Pending => "bg-blue-lt",
+        SocialPostStatuses.Failed => "bg-red-lt",
+        SocialPostStatuses.Posting => "bg-yellow-lt",
+        _ => "bg-secondary-lt"
+    };
+    string StatusText(SocialPost post) => post.Status switch
+    {
+        SocialPostStatuses.Posted => "Posted",
+        SocialPostStatuses.Pending => "Waiting for you to post",
+        SocialPostStatuses.Failed => "Failed",
+        SocialPostStatuses.Posting => "Interrupted",
+        SocialPostStatuses.Removed => "Deleted on platform",
+        SocialPostStatuses.Skipped => "Skipped",
+        _ => post.Status
+    };
+}
+
+<div class="tf-share-page" data-share-page>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <div>
+            <div class="tf-kicker">@(Model.IsDay ? "DAILY RECAP" : "TRADE")</div>
+            <h2 class="tf-settings-heading mb-0">@(draft?.Title ?? (Model.IsDay ? dateKey : "Trade"))</h2>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-outline-secondary" href="@reviewUrl">Back to Trade Review</a>
+            <a class="btn btn-outline-secondary" href="@($"/journal/{Model.JournalId:D}/settings/social")">Social settings</a>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(Model.FlashMessage))
+    {
+        <div class="alert tf-alert @(Model.FlashKind is "error" or "warning" ? Model.FlashKind : string.Empty)" role="status">@Model.FlashMessage</div>
+    }
+    @if (Model.Problem is not null)
+    {
+        <div class="alert tf-alert warning">@Model.Problem</div>
+    }
+
+    @{ var pending = Model.Posts.Concat(Model.TradePosts.Values.SelectMany(list => list)).Where(post => post.Status == SocialPostStatuses.Pending).ToArray(); }
+    @if (pending.Length > 0)
+    {
+        <section class="card tf-card mb-3 tf-share-pending" aria-labelledby="share-pending-title">
+            <div class="card-header"><div><div class="tf-kicker">FINISH POSTING</div><h3 class="tf-card-title" id="share-pending-title">Post these yourself</h3></div></div>
+            <div class="card-body d-grid gap-3">
+                <p class="text-secondary small mb-0">1. Copy the image. 2. Open the composer (the text is filled in) and paste the image. 3. Post, then paste the post's link here and mark it posted. Leave the link blank if you don't have it.</p>
+                @foreach (var post in pending)
+                {
+                    var compose = Model.ComposeUrl(post);
+                    <div class="tf-share-pending-item @(highlighted.Contains(post.Id.ToString("N")) ? "is-new" : string.Empty)" data-share-pending>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                            <strong>@SocialPlatforms.Label(post.Platform)</strong>
+                            <span class="text-secondary small">@(post.Kind == SocialPostKinds.Day ? "Day recap" : "Trade") · @Model.Local(post.CreatedUtc)@(post.ParentId is not null ? " · reply in the day's thread" : "")</span>
+                        </div>
+                        <pre class="tf-share-text" data-share-text>@post.Text</pre>
+                        <div class="d-flex flex-wrap gap-2 mb-2">
+                            @if (post.ImageContentType is not null)
+                            {
+                                <button type="button" class="btn btn-sm btn-primary" data-share-copy-image="@($"{Model.BasePath}?handler=PostImage&postId={post.Id:D}&png=true")">Copy image</button>
+                            }
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-share-copy-text>Copy text</button>
+                            @if (compose is not null)
+                            {
+                                <a class="btn btn-sm btn-primary" href="@compose" target="_blank" rel="noopener noreferrer">Open @SocialPlatforms.Label(post.Platform)</a>
+                            }
+                            else
+                            {
+                                <span class="text-secondary small align-self-center">Set your Mastodon server in Social settings to open its composer.</span>
+                            }
+                            <span class="small text-secondary align-self-center" data-share-copy-status role="status"></span>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2">
+                            <form method="post" action="@action("Confirm")" class="d-flex flex-wrap gap-2 flex-grow-1">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="postId" value="@post.Id" />
+                                <input class="form-control form-control-sm flex-grow-1" style="min-width: 16rem" name="url" type="url" maxlength="500" placeholder="Paste the post's link (optional)" />
+                                <button class="btn btn-sm btn-success" type="submit">Mark posted</button>
+                            </form>
+                            <form method="post" action="@action("Discard")">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="postId" value="@post.Id" />
+                                <button class="btn btn-sm btn-outline-danger" type="submit">Didn't post it</button>
+                            </form>
+                        </div>
+                    </div>
+                }
+            </div>
+        </section>
+    }
+
+    @if (draft is not null)
+    {
+        <div class="row row-cards">
+            <div class="col-xl-7">
+                <form method="post" action="@action("Share")" class="card tf-card" data-share-form>
+                    @Html.AntiForgeryToken()
+                    <div class="card-header"><div><div class="tf-kicker">COMPOSE</div><h3 class="tf-card-title">@(Model.IsDay ? "Day recap" : "Trade post")</h3></div></div>
+                    <div class="card-body d-grid gap-3">
+                        @if (Model.Accounts.Count == 0)
+                        {
+                            <div class="alert tf-alert warning mb-0">Turn on at least one platform in <a href="@($"/journal/{Model.JournalId:D}/settings/social")">Social settings</a>.</div>
+                        }
+                        <div>
+                            <span class="form-label">Show the result as</span>
+                            <div class="btn-group" role="group" aria-label="Result units">
+                                @foreach (var unit in new[] { SocialUnits.Currency, SocialUnits.R, SocialUnits.Points })
+                                {
+                                    var available = draft.AvailableUnits.Contains(unit);
+                                    <a class="btn btn-sm @(draft.Units == unit ? "btn-primary" : "btn-outline-secondary") @(available ? string.Empty : "disabled")" aria-disabled="@(!available)"
+                                       href="@($"{Model.BasePath}?{Model.SubjectQuery}&units={unit}")" title="@(available ? null : "Record planned risk to share in R")">@SocialUnits.Label(unit)</a>
+                                }
+                            </div>
+                        </div>
+                        <label class="form-label mb-0">First line
+                            <input class="form-control" name="header" value="@draft.Header" maxlength="280" required data-share-header />
+                            <span class="form-hint">States the trade times, so a post written after the session is still clear.</span>
+                        </label>
+                        <label class="form-label mb-0">Commentary
+                            <textarea class="form-control" name="commentary" rows="5" maxlength="5000" data-share-commentary placeholder="What you saw, why you took it, what you'd do again."></textarea>
+                            <span class="form-hint">Shortened per platform when it doesn't fit; the first line and link are kept.</span>
+                        </label>
+
+                        <fieldset>
+                            <legend class="form-label">Image</legend>
+                            <div class="d-flex flex-wrap gap-3">
+                                @if (draft.HasChart)
+                                {
+                                    <label class="tf-share-image-choice">
+                                        <input class="form-check-input" type="radio" name="image" value="chart" checked />
+                                        <img src="@($"{Model.BasePath}?handler=Card&{Model.SubjectQuery}&units={draft.Units}")" alt="@draft.Alt" loading="lazy" />
+                                        <span>Chart card</span>
+                                    </label>
+                                }
+                                @foreach (var attachment in Model.Attachments)
+                                {
+                                    <label class="tf-share-image-choice">
+                                        <input class="form-check-input" type="radio" name="image" value="@($"attachment:{attachment.Id:D}")" checked="@(!draft.HasChart && attachment == Model.Attachments[0])" />
+                                        <img src="@($"/journal/{Model.JournalId:D}/review?handler=Attachment&attachmentId={attachment.Id:D}")" alt="@attachment.Caption" loading="lazy" />
+                                        <span>@(string.IsNullOrWhiteSpace(attachment.Caption) ? "Screenshot" : attachment.Caption)</span>
+                                    </label>
+                                }
+                                <label class="tf-share-image-choice is-none">
+                                    <input class="form-check-input" type="radio" name="image" value="none" checked="@(!draft.HasChart && Model.Attachments.Count == 0)" />
+                                    <span>No image</span>
+                                </label>
+                            </div>
+                            @if (!draft.HasChart && !Model.IsDay)
+                            {
+                                <p class="form-hint">No candles are imported for this trade, so there's no chart card. Import bars or attach a screenshot.</p>
+                            }
+                        </fieldset>
+
+                        <div>
+                            <span class="form-label">Public journal link</span>
+                            @switch (draft.LinkState)
+                            {
+                                case ShareLinkState.Ready:
+                                    <p class="mb-0 small"><a href="@draft.LinkUrl" target="_blank" rel="noopener noreferrer" data-share-link="@draft.LinkUrl">@draft.LinkUrl</a></p>
+                                    break;
+                                case ShareLinkState.NotPublished:
+                                    <p class="mb-1 small text-secondary">The public site doesn't show this @(Model.IsDay ? "day" : "trade") yet.</p>
+                                    <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="publishFirst" value="true" checked /><span class="form-check-label">Publish the journal first when a link is included</span></label>
+                                    <span data-share-link="@draft.PendingLinkUrl" hidden></span>
+                                    break;
+                                default:
+                                    <p class="mb-0 small text-secondary">Set up <a href="@($"/journal/{Model.JournalId:D}/publishing")">Publishing</a> to link posts to your public journal.</p>
+                                    break;
+                            }
+                        </div>
+
+                        <fieldset class="d-grid gap-2">
+                            <legend class="form-label">Platforms</legend>
+                            @foreach (var account in Model.Accounts)
+                            {
+                                var platform = account.Platform;
+                                <div class="tf-share-platform" data-share-platform="@platform" data-max="@account.EffectiveMaxCharacters">
+                                    <div class="d-flex flex-wrap align-items-center gap-3">
+                                        <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="platforms" value="@platform" checked data-share-platform-toggle /><span class="form-check-label"><strong>@SocialPlatforms.Label(platform)</strong></span></label>
+                                        <span class="badge @(account.UsesApi ? "bg-green-lt" : "bg-blue-lt")">@(account.UsesApi ? "Posts directly" : "Copy & open")</span>
+                                        @if (draft.LinkState != ShareLinkState.NotConfigured)
+                                        {
+                                            <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="links" value="@platform" checked="@Model.LinkOnByDefault(account)" data-share-link-toggle /><span class="form-check-label">Link</span></label>
+                                        }
+                                        <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="threads" value="@platform" checked /><span class="form-check-label">Add to the day's thread</span></label>
+                                        <span class="ms-auto small text-secondary" data-share-count></span>
+                                    </div>
+                                    @if (platform == SocialPlatforms.Threads && account.UsesApi && draft.LinkState != ShareLinkState.Ready)
+                                    {
+                                        <p class="form-hint mb-0">Threads posts images from the published public journal; without it, this posts text only.</p>
+                                    }
+                                </div>
+                            }
+                        </fieldset>
+                    </div>
+                    <div class="card-footer d-flex flex-wrap gap-2">
+                        <button class="btn btn-primary" type="submit" disabled="@(Model.Accounts.Count == 0 ? "disabled" : null)">Share</button>
+                        @if (Model.IsDay && Model.Accounts.Any(account => account.UsesApi))
+                        {
+                            <button class="btn btn-outline-primary" type="submit" formaction="@action("Thread")" title="Posts directly to connected platforms only">Post recap + checked trades as a thread</button>
+                        }
+                    </div>
+
+                    @if (Model.IsDay)
+                    {
+                        <div class="card-body border-top">
+                            <h4 class="tf-card-title mb-2">Trades this day</h4>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-vcenter mb-0 tf-share-trades">
+                                    <thead><tr><th scope="col"><span class="visually-hidden">Include in thread</span></th><th scope="col">Exit</th><th scope="col">Trade</th><th scope="col" class="text-end">Net</th><th scope="col">Shared</th><th scope="col"></th></tr></thead>
+                                    <tbody>
+                                        @foreach (var trade in draft.DayTrades)
+                                        {
+                                            var posts = Model.TradePosts.GetValueOrDefault(trade.ReviewKey) ?? [];
+                                            var live = posts.Where(post => post.IsLive).Select(post => post.Platform).Distinct().ToArray();
+                                            var skipped = posts.FirstOrDefault(post => post.Status == SocialPostStatuses.Skipped);
+                                            <tr>
+                                                <td><input class="form-check-input" type="checkbox" name="threadTrades" value="@trade.ReviewKey" checked="@(live.Length == 0 && skipped is null)" aria-label="Include this trade in the thread" /></td>
+                                                <td>@Model.Local(trade.ExitUtc!.Value)</td>
+                                                <td>@trade.Direction @(string.IsNullOrWhiteSpace(trade.Instrument) ? trade.Symbol : trade.Instrument)</td>
+                                                <td class="text-end @(trade.NetPnl >= 0 ? "text-success" : "text-danger")">@Model.Result(trade)</td>
+                                                <td>
+                                                    @foreach (var platform in live)
+                                                    {
+                                                        <span class="badge bg-green-lt">@SocialPlatforms.Label(platform)</span>
+                                                    }
+                                                    @if (skipped is not null)
+                                                    {
+                                                        <span class="badge bg-secondary-lt">Skipped</span>
+                                                    }
+                                                    else if (live.Length == 0)
+                                                    {
+                                                        <span class="text-secondary small">Not shared</span>
+                                                    }
+                                                </td>
+                                                <td class="text-end text-nowrap">
+                                                    <a class="btn btn-sm btn-outline-secondary" href="@($"{Model.BasePath}?reviewKey={Uri.EscapeDataString(trade.ReviewKey)}")">Share</a>
+                                                    @if (skipped is not null)
+                                                    {
+                                                        <button class="btn btn-sm btn-ghost-secondary" type="submit" formaction="@action("Discard")" formnovalidate name="postId" value="@skipped.Id">Undo skip</button>
+                                                    }
+                                                    else if (live.Length == 0)
+                                                    {
+                                                        <button class="btn btn-sm btn-ghost-secondary" type="submit" formaction="@action("Skip")" formnovalidate name="tradeKey" value="@trade.ReviewKey">Skip</button>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    }
+                </form>
+            </div>
+
+            <div class="col-xl-5">
+                <section class="card tf-card" aria-labelledby="share-history-title">
+                    <div class="card-header"><div><div class="tf-kicker">HISTORY</div><h3 class="tf-card-title" id="share-history-title">@(Model.IsDay ? "Recap posts" : "Posts of this trade")</h3></div></div>
+                    <div class="card-body">
+                        @{ var history = Model.Posts.Where(post => post.Status != SocialPostStatuses.Pending && post.Status != SocialPostStatuses.Skipped).Reverse().ToArray(); }
+                        @if (history.Length == 0)
+                        {
+                            <p class="text-secondary mb-0">Not shared yet.</p>
+                        }
+                        <ul class="list-unstyled d-grid gap-3 mb-0">
+                            @foreach (var post in history)
+                            {
+                                <li class="tf-share-history-item @(highlighted.Contains(post.Id.ToString("N")) ? "is-new" : string.Empty)">
+                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                        <strong>@SocialPlatforms.Label(post.Platform)</strong>
+                                        <span class="badge @StatusBadge(post)">@StatusText(post)</span>
+                                        @if (Model.ChangedSincePosted(post))
+                                        {
+                                            <span class="badge bg-yellow-lt" title="The result changed after posting, for example when statement fees were applied.">Changed since posted</span>
+                                        }
+                                        <span class="text-secondary small ms-auto">@Model.Local(post.PostedUtc ?? post.CreatedUtc) · @(post.Method == SocialPostMethods.Api ? "posted directly" : "posted by hand")</span>
+                                    </div>
+                                    <pre class="tf-share-text small mt-1 mb-1">@post.Text</pre>
+                                    @if (!string.IsNullOrWhiteSpace(post.Error))
+                                    {
+                                        <p class="small text-danger mb-1">@post.Error</p>
+                                    }
+                                    <div class="d-flex flex-wrap gap-2">
+                                        @if (!string.IsNullOrWhiteSpace(post.RemoteUrl))
+                                        {
+                                            <a class="btn btn-sm btn-outline-secondary" href="@post.RemoteUrl" target="_blank" rel="noopener noreferrer">View post</a>
+                                        }
+                                        @if (post.ImageContentType is not null)
+                                        {
+                                            <a class="btn btn-sm btn-ghost-secondary" href="@($"{Model.BasePath}?handler=PostImage&postId={post.Id:D}")" target="_blank">Image</a>
+                                        }
+                                        @if (post.Status is SocialPostStatuses.Failed or SocialPostStatuses.Posting && post.Method == SocialPostMethods.Api)
+                                        {
+                                            <form method="post" action="@action("Retry")">@Html.AntiForgeryToken()<input type="hidden" name="postId" value="@post.Id" /><button class="btn btn-sm btn-primary" type="submit">Try again</button></form>
+                                        }
+                                        @if (post.Status is SocialPostStatuses.Failed)
+                                        {
+                                            <form method="post" action="@action("Discard")">@Html.AntiForgeryToken()<input type="hidden" name="postId" value="@post.Id" /><button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form>
+                                        }
+                                        @if (post.IsLive)
+                                        {
+                                            <form method="post" action="@action("Removed")" onsubmit="return confirm('Mark this post as deleted on the platform? TradeFoundry keeps it in the history but stops replying to it.');">@Html.AntiForgeryToken()<input type="hidden" name="postId" value="@post.Id" /><button class="btn btn-sm btn-ghost-secondary" type="submit">I deleted it</button></form>
+                                        }
+                                    </div>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                </section>
+            </div>
+        </div>
+    }
+</div>
+
+@section Scripts {
+    <script src="~/js/share.js" asp-append-version="true"></script>
+}

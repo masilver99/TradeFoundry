@@ -6,7 +6,7 @@ namespace TradeFoundry.Publishing;
 // Deliberately independent of internal journal, account, import, and review models.
 public sealed record PublicationSnapshot
 {
-    public int SchemaVersion { get; init; } = 6;
+    public int SchemaVersion { get; init; } = 7;
     public Guid SnapshotId { get; init; } = Guid.NewGuid();
     public Guid JournalId { get; init; }
     public DateTimeOffset GeneratedUtc { get; init; }
@@ -79,6 +79,12 @@ public sealed record PublicationDay
 
 public sealed record PublicationTrade(string Symbol, string Direction, int Quantity, decimal NetPnl)
 {
+    /// <summary>
+    /// Schema 7: a stable, opaque identifier for the trade's permalink (<c>/trade/{id}</c>). It stays the same across
+    /// republishes, so links posted elsewhere keep working; it reveals nothing about the private journal.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
     // Schema 5: exact execution times and prices; null in older snapshots.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? EntryUtc { get; init; }
@@ -131,6 +137,16 @@ public sealed record PublicationNode
     public List<PublicationNode> Children { get; init; } = [];
 }
 
+/// <summary>
+/// An image shared on social media and hosted by the public site, so platforms that fetch images by URL (Threads) can
+/// use it and permalinks can show it as their preview image. Kept independently of the publication snapshot.
+/// </summary>
+/// <param name="TradeId">The published trade the image belongs to, when it is a trade card.</param>
+/// <param name="Date">The trading day the image belongs to, when it is a daily summary card.</param>
+public sealed record ShareMediaUpload(string ContentType, byte[] Content, string? TradeId = null, DateOnly? Date = null, string Alt = "");
+/// <param name="Url">Absolute public URL of the image.</param>
+public sealed record ShareMediaResult(string Id, string Url);
+
 public sealed record PublicationUpload(long ExpectedRevision, PublicationSnapshot Snapshot);
 public sealed record PublicationStatus(long Revision, Guid? BoundJournalId, Guid? SnapshotId, DateTimeOffset? PublishedUtc);
 public sealed record PublicationDelete(long ExpectedRevision, Guid JournalId, bool ResetBinding = false);
@@ -144,5 +160,8 @@ public static class PublicationJson
     };
     public const int MaxUploadBytes = 128 * 1024 * 1024;
     public const int MaxImageBytes = 10 * 1024 * 1024;
+    /// <summary>Threads accepts images up to 8 MB, so shared images stay under it.</summary>
+    public const int MaxShareMediaBytes = 8 * 1024 * 1024;
+    public const int MaxShareMediaCount = 20_000;
 }
 

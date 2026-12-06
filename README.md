@@ -36,6 +36,7 @@ This is pre-alpha software and breaking changes are a constant refrain.
   - Tags can be renamed, merged (with undo), archived, and browsed by trade or day
   - The Tag Report ranks tags by the low end of their expectancy range and looks up the historical odds for up to three tags. Only tags known beforehand count as probabilities
   - Upgrading converts old free-text tags to tags that need review, after saving the converted tables to `backups/tags-migration-*.db` in the data directory
+- Share trades and daily recaps to X, Bluesky, Mastodon and Threads, with a chart card, commentary and a link to the public journal; every post is tracked
 - Optional MCP Server for journal-scoped historical analysis and broker fee profile management
 
 ## Run locally
@@ -119,7 +120,7 @@ The manifest URL is baked into the tray at build time (`-p:UpdateManifestUrl`). 
 
 - The database, copied with SQLite's online backup API (never a plain file copy), plus daily-journal images, review attachments, expense receipts and image settings.
 - Publishing tokens, but only in encrypted backups.
-- Not included: ChatGPT sign-ins (sign in again), MCP tokens (revoked on restore), the backup passphrase, the Backblaze B2 key, data protection keys, `appsettings.user.json` and environment settings, and the public journal site. The public site can be republished.
+- Not included: ChatGPT sign-ins (sign in again), social sharing credentials (enter them again in Settings > Social), MCP tokens (revoked on restore), the backup passphrase, the Backblaze B2 key, data protection keys, `appsettings.user.json` and environment settings, and the public journal site. The public site can be republished.
 
 The site pauses while the journal is copied, about 20–30 seconds for a 3 GB journal. Pages show a "making a backup" notice and reload by themselves. Edits and autosaves made during the pause wait and are saved when it ends. Compressing, encrypting and uploading happen afterwards, with the site open.
 
@@ -283,6 +284,16 @@ The workflow publishes images only; it does not restart any running deployments.
 ## Public journal website
 
 Publish one journal's dashboard, realized equity curve, monthly calendars, daily writing, images, and compact trade summaries to the separate public reader in this repository. In TradeFoundry, open **Publishing**, configure the website, create a frozen preview, and publish it manually. See [public journal setup, Docker hosting, API, and backups](PublicJournal/README.md).
+
+## Social sharing
+
+Share a completed trade from **Trade Review** (the **Share** button beside the result) or a day's recap with **Share day** on Trade Review and **Share** on the Daily Journal. Posts are recaps written after import: the first line states the trade's entry and exit times, so a post made hours later is still clear.
+
+- **Composer.** Choose how the result is shown (currency, R multiple or points per contract; R and points cards leave out the contract count), edit the first line, add commentary, and pick an image: the generated chart card, one of the trade's screenshots, or none. Commentary is shortened per platform to fit (X 280 with links counted as 23, Bluesky 300, Threads 500, Mastodon the server's limit). Every image gets a description generated from the trade.
+- **Platforms.** Bluesky (app password), Mastodon (access token with `write:statuses` and `write:media`) and Threads (a long-lived token for your own account, refreshed automatically) post directly once a credential is saved in **Settings > Social**. X is always shared by hand to avoid its paid API: TradeFoundry copies the image, opens X's composer with the text filled in, and you paste the post's link back to track it. Any platform without a credential works the same way.
+- **Day threads.** Each platform keeps one thread per trading day. The first post of the day starts it and later posts reply to the latest one. On a recap's share page, **Post recap + checked trades as a thread** posts the recap and the day's trades in order to directly connected platforms. Mastodon replies are unlisted by default. Manual X posts reply to the day's thread when its previous post's link was pasted.
+- **Public journal links.** With Publishing set up, posts can link to the trade's permalink (`/trade/{id}`) or the day on the public site. Each platform has a setting: on every post, on recaps only (the default for X) or never. When the site doesn't include the trade yet, the composer can publish first. Shared images are also hosted on the public site, which Threads needs for image posts and which gives the permalink its preview image.
+- **Tracking.** Every post is recorded with its platform, link, text, image and the numbers it showed. Trade Review shows where a trade was posted. Posts that later disagree with the journal (for example after statement fees) are marked **Changed since posted**. Failed direct posts can be tried again; trades you don't want to share can be skipped on the day's share page.
 
 ## Local MCP server
 

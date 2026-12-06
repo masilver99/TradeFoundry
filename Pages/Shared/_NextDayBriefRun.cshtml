@@ -1,0 +1,342 @@
+@model TradeFoundry.Pages.NextDayBriefRunViewModel
+@using System.Globalization
+@using TradeFoundry.Core
+@using TradeFoundry.Data
+@using TradeFoundry.Services
+@using TradeFoundry.Services.Ai
+@{
+    var run = Model.Run;
+    var view = Model.View;
+    var manifest = Model.Manifest;
+    var plan = Model.Plan;
+    var dateText = run.ReviewDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    string ReliabilityClass(string? value) => value switch { "usable" => "bg-green-lt", "weak" => "bg-yellow-lt", _ => "bg-secondary-lt" };
+    string StanceClass(string? value) => value switch { "favor" => "bg-green-lt", "caution" => "bg-red-lt", _ => "bg-secondary-lt" };
+    string Money(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+}
+
+@functions {
+    private async Task Citations(IReadOnlyList<BriefCitation> citations, bool uncited)
+    {
+        <span class="tf-ai-review-evidence">
+            @foreach (var citation in citations)
+            {
+                var url = Model.CitationUrl(citation);
+                var title = citation.Detail is null ? citation.Label : $"{citation.Label} · {citation.Detail}";
+                if (url is not null)
+                {
+                    <a class="tf-ai-review-chip" href="@url" title="@title">@citation.Label</a>
+                }
+                else if (citation.Known)
+                {
+                    <span class="tf-ai-review-chip tf-brief-chip-stat" tabindex="0" title="@title" data-brief-stat="@citation.Detail">@citation.Label</span>
+                }
+                else
+                {
+                    <span class="tf-ai-review-chip tf-brief-chip-unknown" title="Not found in the evidence sent">@citation.Id</span>
+                }
+            }
+            @if (uncited)
+            {
+                <span class="tf-brief-uncited">no evidence cited</span>
+            }
+        </span>
+        await Task.CompletedTask;
+    }
+
+    private async Task Feedback(string item, bool outcomes)
+    {
+        var feedback = Model.FeedbackFor(item);
+        <span class="tf-brief-feedback" data-brief-feedback data-run-id="@Model.Run.Id" data-item="@item" data-useful="@(feedback?.Useful switch { true => "1", false => "0", _ => string.Empty })" data-outcome="@(feedback?.Outcome ?? string.Empty)">
+            <button type="button" class="tf-brief-feedback-button" data-useful-value="1" aria-pressed="@(feedback?.Useful == true ? "true" : "false")" title="Useful" aria-label="Mark useful">👍</button>
+            <button type="button" class="tf-brief-feedback-button" data-useful-value="0" aria-pressed="@(feedback?.Useful == false ? "true" : "false")" title="Not useful" aria-label="Mark not useful">👎</button>
+            @if (outcomes)
+            {
+                foreach (var (value, label) in new[] { (BriefItemOutcomes.Happened, "Happened"), (BriefItemOutcomes.DidNot, "Didn't"), (BriefItemOutcomes.NotApplicable, "N/A") })
+                {
+                    <button type="button" class="tf-brief-outcome-button" data-outcome-value="@value" aria-pressed="@(feedback?.Outcome == value ? "true" : "false")">@label</button>
+                }
+            }
+        </span>
+        await Task.CompletedTask;
+    }
+}
+
+<article class="tf-ai-review-run tf-brief-run" data-ai-review-run="@run.Id">
+    <header class="tf-ai-review-run-header">
+        <div>
+            <strong>@run.PromptName</strong>
+            <span class="text-secondary small">· @Model.LocalCreated · @run.Model@(run.ReasoningEffort is { } effort ? $" ({effort})" : string.Empty)</span>
+            @if (run.ExtraInstruction == "(scheduled)")
+            {
+                <span class="badge bg-secondary-lt">Scheduled</span>
+            }
+            @if (run.InputTokens is { } input)
+            {
+                <span class="text-secondary small">· @input.ToString("N0") in / @((run.OutputTokens ?? 0).ToString("N0")) out tokens</span>
+            }
+        </div>
+        <div class="d-flex gap-2 align-items-center">
+            @if (view is not null)
+            {
+                @if (Model.IsPlanSource)
+                {
+                    <span class="badge bg-green-lt">Today's plan</span>
+                }
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-review-copy>Copy</button>
+                <textarea hidden data-ai-review-markdown>@view.ToMarkdown(run.ReviewDate)</textarea>
+            }
+            else if (run.Status == AiReviewRunStatus.Failed)
+            {
+                <span class="badge bg-red-lt">Failed</span>
+            }
+            else if (run.Status == AiReviewRunStatus.Cancelled)
+            {
+                <span class="badge bg-secondary-lt">Cancelled</span>
+            }
+            else if (run.Status == AiReviewRunStatus.Running)
+            {
+                <span class="badge bg-yellow-lt">Running</span>
+            }
+            @if (run.IsFinished)
+            {
+                <button type="button" class="btn btn-sm btn-outline-danger" data-ai-review-delete title="Delete this brief">Delete</button>
+            }
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(run.ExtraInstruction) && run.ExtraInstruction != "(scheduled)")
+    {
+        <p class="small text-secondary mb-2">Your focus: “@run.ExtraInstruction”</p>
+    }
+
+    @if (run.Status is AiReviewRunStatus.Failed or AiReviewRunStatus.Cancelled)
+    {
+        <div class="alert tf-alert @(run.Status == AiReviewRunStatus.Failed ? "error" : string.Empty) mb-0">
+            @(run.ErrorMessage ?? "The brief did not finish.")
+            @if (run.ErrorCode == "subscription_sharing_usage_limit_exceeded")
+            {
+                <a class="btn btn-sm btn-primary ms-2" href="@ChatGptErrors.ManageUsageUrl" target="_blank" rel="noopener noreferrer">Manage usage</a>
+            }
+        </div>
+    }
+    else if (run.Status == AiReviewRunStatus.Completed && view is null)
+    {
+        <p class="small text-secondary">The response didn't match the expected brief format, so it's shown as received.</p>
+        <pre class="tf-ai-review-raw">@run.OutputText</pre>
+    }
+    else if (view is not null)
+    {
+        <div class="tf-brief-headline">
+            <p class="mb-0">@view.Headline</p>
+            @{ await Feedback("headline", false); }
+        </div>
+
+        @if (view.ExperimentStatus != "none")
+        {
+            <p class="small mb-3"><span class="badge @(view.ExperimentStatus switch { "followed" => "bg-green-lt", "partly" => "bg-yellow-lt", "not_followed" => "bg-red-lt", _ => "bg-secondary-lt" })">Last experiment: @NextDayBriefView.ExperimentStatusLabel(view.ExperimentStatus)</span> @view.ExperimentNote</p>
+        }
+
+        <div class="row g-3">
+            <section class="col-lg-6">
+                <div class="tf-brief-block tf-brief-watch">
+                    <h4 class="tf-ai-review-section-title">Watch out</h4>
+                    @if (view.WatchOuts.Count == 0) { <p class="small text-secondary mb-0">Nothing flagged.</p> }
+                    <ul class="tf-ai-review-list">
+                        @foreach (var item in view.WatchOuts)
+                        {
+                            <li>
+                                @item.Text
+                                @if (!string.IsNullOrWhiteSpace(item.Trigger)) { <div class="small text-secondary">Trigger: @item.Trigger</div> }
+                                @{ await Citations(item.Citations, item.Uncited); }
+                                @{ await Feedback(item.Item, Model.CanMarkOutcomes); }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            </section>
+            <section class="col-lg-6">
+                <div class="tf-brief-block tf-brief-worked">
+                    <h4 class="tf-ai-review-section-title">Worked recently</h4>
+                    @if (view.WorkedRecently.Count == 0) { <p class="small text-secondary mb-0">Nothing listed.</p> }
+                    <ul class="tf-ai-review-list">
+                        @foreach (var item in view.WorkedRecently)
+                        {
+                            <li>@item.Text @{ await Citations(item.Citations, item.Uncited); } @{ await Feedback(item.Item, false); }</li>
+                        }
+                    </ul>
+                </div>
+            </section>
+        </div>
+
+        @if (view.Rules.Count > 0)
+        {
+            <h4 class="tf-ai-review-section-title">If-then rules</h4>
+            <ul class="tf-brief-rules">
+                @for (var index = 0; index < view.Rules.Count; index++)
+                {
+                    var rule = view.Rules[index];
+                    <li>
+                        <span class="tf-brief-rule-box" aria-hidden="true"></span>
+                        <div>
+                            <strong>If</strong> @rule.If <strong>→ then</strong> @rule.Then
+                            @if (!string.IsNullOrWhiteSpace(rule.Why)) { <div class="small text-secondary">@rule.Why</div> }
+                            @{ await Feedback($"if_then_rules/{index}", false); }
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (view.HasGuardrails)
+        {
+        <h4 class="tf-ai-review-section-title">Guardrails</h4>
+        <div class="tf-brief-guardrails">
+            <div class="tf-brief-guardrail">
+                <div class="tf-kicker">MAX LOSS</div>
+                <div class="tf-brief-guardrail-value">@(view.MaxLoss is { } maxLoss ? Money(maxLoss) : "None")</div>
+                @if (view.MaxLossClamped)
+                {
+                    <div class="small text-warning">Capped at your rule</div>
+                }
+                else if (view.MaxLoss is { } loss && view.MaxLossRule is { } rule && loss < rule)
+                {
+                    <div class="small text-secondary">Tightened from your rule @Money(rule)</div>
+                }
+            </div>
+            <div class="tf-brief-guardrail">
+                <div class="tf-kicker">MAX TRADES</div>
+                <div class="tf-brief-guardrail-value">@(view.MaxTrades?.ToString(CultureInfo.InvariantCulture) ?? "None")</div>
+            </div>
+            <div class="tf-brief-guardrail">
+                <div class="tf-kicker">NO NEW ENTRIES FROM</div>
+                <div class="tf-brief-guardrail-value">@(view.StopTime?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "None")</div>
+            </div>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(view.GuardrailReason))
+        {
+            <p class="small text-secondary mt-1">@view.GuardrailReason @{ await Feedback("guardrails", false); }</p>
+        }
+        }
+
+        @if (view.Conditions.Count > 0)
+        {
+            <h4 class="tf-ai-review-section-title">Conditions</h4>
+            <ul class="tf-ai-review-list">
+                @for (var index = 0; index < view.Conditions.Count; index++)
+                {
+                    var condition = view.Conditions[index];
+                    <li>
+                        <span class="badge @ReliabilityClass(condition.Reliability)" title="@(condition.Downgraded ? "Downgraded to match the sample size" : "Sample reliability")">@CohortReliability.Label(condition.Reliability)</span>
+                        <strong>@condition.Condition</strong>: @condition.History
+                        @{ await Citations(condition.Citations, condition.Uncited); }
+                        @{ await Feedback($"conditions/{index}", false); }
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (view.Setups.Count > 0)
+        {
+            <h4 class="tf-ai-review-section-title">Setups</h4>
+            <ul class="tf-ai-review-list">
+                @for (var index = 0; index < view.Setups.Count; index++)
+                {
+                    var setup = view.Setups[index];
+                    <li>
+                        <span class="badge @StanceClass(setup.Stance)">@setup.Stance</span> <strong>@setup.Setup</strong>: @setup.Reason
+                        @{ await Citations(setup.Citations, setup.Uncited); }
+                        @{ await Feedback($"setups/{index}", false); }
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (view.Experiment is { } experiment)
+        {
+            <section class="tf-ai-review-experiment mt-3">
+                <div class="tf-kicker">EXPERIMENT@(experiment.CarriedOver ? " · CARRIED OVER" : string.Empty)</div>
+                <p class="mb-1"><strong>@experiment.Experiment</strong></p>
+                @if (!string.IsNullOrWhiteSpace(experiment.Rationale)) { <p class="small mb-1">Why: @experiment.Rationale</p> }
+                @if (!string.IsNullOrWhiteSpace(experiment.SuccessMeasure)) { <p class="small mb-1">Measure: @experiment.SuccessMeasure</p> }
+                @{ await Feedback("experiment", false); }
+            </section>
+        }
+
+        @if (view.MissingEvidence.Count > 0)
+        {
+            <details class="tf-ai-review-sent small">
+                <summary>Missing evidence (@view.MissingEvidence.Count)</summary>
+                <ul class="tf-ai-review-list">
+                    @foreach (var item in view.MissingEvidence) { <li>@item</li> }
+                </ul>
+            </details>
+        }
+
+        <details class="tf-brief-accept mt-3" open="@(plan.Exists ? null : "open")">
+            <summary class="btn btn-sm @(Model.IsPlanSource ? "btn-outline-secondary" : "btn-primary")">
+                @(Model.IsPlanSource ? $"Edit the plan for {run.ReviewDate:ddd MMM d}" : plan.Exists ? $"Replace the plan for {run.ReviewDate:ddd MMM d} with this brief" : $"Use as plan for {run.ReviewDate:ddd MMM d}")
+            </summary>
+            <form method="post" action="@($"{Model.BasePath}?handler=SavePlan&date={dateText}")" class="tf-brief-plan-form mt-2">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="revision" value="@plan.Revision" />
+                <input type="hidden" name="sourceRunId" value="@run.Id" />
+                <input type="hidden" name="returnUrl" value="@($"{Model.BasePath}?date={dateText}")" />
+                @{
+                    var useExisting = Model.IsPlanSource;
+                    var rules = useExisting ? plan.Rules.Select(r => (r.If, r.Then)).ToList() : view.Rules.Select(r => (r.If, r.Then)).ToList();
+                    while (rules.Count < SessionPlan.MaxRules) rules.Add((string.Empty, string.Empty));
+                }
+                <label class="form-label w-100">Focus
+                    <input class="form-control" name="focus" maxlength="@SessionPlan.MaxFocusLength" value="@(useExisting ? plan.Focus : view.Headline.Length > SessionPlan.MaxFocusLength ? view.Headline[..SessionPlan.MaxFocusLength] : view.Headline)" />
+                </label>
+                <div class="form-label mb-1">If-then rules</div>
+                @foreach (var (ifText, thenText) in rules)
+                {
+                    <div class="tf-brief-plan-rule">
+                        <input class="form-control form-control-sm" name="ruleIf" placeholder="If…" maxlength="@SessionPlan.MaxRulePartLength" value="@ifText" />
+                        <input class="form-control form-control-sm" name="ruleThen" placeholder="then…" maxlength="@SessionPlan.MaxRulePartLength" value="@thenText" />
+                    </div>
+                }
+                <div class="row g-2 mt-1">
+                    <div class="col-sm-4"><label class="form-label w-100">Max loss
+                        <input class="form-control" name="maxLoss" inputmode="decimal" value="@((useExisting ? plan.MaxLoss : view.MaxLoss)?.ToString("0.##", CultureInfo.InvariantCulture))" placeholder="@(manifest.RulesSnapshot.MaxDailyLoss is { } r ? $"rule {Money(r)}" : "none")" />
+                    </label></div>
+                    <div class="col-sm-4"><label class="form-label w-100">Max trades
+                        <input class="form-control" name="maxTrades" inputmode="numeric" value="@((useExisting ? plan.MaxTrades : view.MaxTrades)?.ToString(CultureInfo.InvariantCulture))" />
+                    </label></div>
+                    <div class="col-sm-4"><label class="form-label w-100">No new entries from
+                        <input class="form-control" name="stopTime" type="time" value="@(useExisting ? plan.StopTimeText : view.StopTime?.ToString("HH:mm", CultureInfo.InvariantCulture))" />
+                    </label></div>
+                </div>
+                <label class="form-label w-100 mt-1">Experiment
+                    <textarea class="form-control" name="experiment" rows="2" maxlength="@SessionPlan.MaxExperimentLength">@(useExisting ? plan.Experiment : view.Experiment?.Experiment)</textarea>
+                </label>
+                <label class="form-label w-100">How you'll measure it
+                    <input class="form-control" name="successMeasure" maxlength="@SessionPlan.MaxExperimentLength" value="@(useExisting ? plan.SuccessMeasure : view.Experiment?.SuccessMeasure)" />
+                </label>
+                <button class="btn btn-primary btn-sm" type="submit">Save plan</button>
+                <span class="small text-secondary ms-2">The plan shows on the Review page for @run.ReviewDate.ToString("ddd MMM d", CultureInfo.InvariantCulture), where it's checked against your trades.</span>
+            </form>
+        </details>
+    }
+
+    <details class="tf-ai-review-sent small">
+        <summary>What was sent</summary>
+        <p class="mb-1">
+            @manifest.Sessions.Count sessions · @manifest.TradeCount trades · @manifest.BaselineSessions-session baseline · @manifest.Signals.Count signals ·
+            @manifest.Cohorts.Count conditions · open experiment: @manifest.ExperimentSource · market data: @(string.IsNullOrEmpty(manifest.MarketSymbol) ? "none" : manifest.MarketSymbol)
+        </p>
+        @if (manifest.Signals.Count > 0)
+        {
+            <ul class="tf-ai-review-list">
+                @foreach (var signal in manifest.Signals) { <li><code>@signal.Key</code> @signal.Text · recent @signal.Recent · baseline @signal.Baseline</li> }
+            </ul>
+        }
+        <p class="text-secondary mb-1">Evidence fingerprint <code>@run.BundleHash[..Math.Min(12, run.BundleHash.Length)]</code></p>
+        <details>
+            <summary>Instructions</summary>
+            <pre class="tf-ai-review-raw">@run.PromptSnapshot</pre>
+        </details>
+    </details>
+</article>

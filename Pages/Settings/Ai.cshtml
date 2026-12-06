@@ -1,5 +1,6 @@
 @page "/journal/{journalId:guid}/settings/ai"
 @model TradeFoundry.Pages.Settings.AiSettingsModel
+@using TradeFoundry.Core
 @using TradeFoundry.Services.Ai
 @{
     ViewData["Title"] = "AI review settings";
@@ -194,16 +195,13 @@
     }
 </section>
 
-<section class="card tf-card mt-3" id="prompts">
-    <div class="card-header">
-        <div><div class="tf-kicker">REVIEW PROMPTS</div><h3 class="tf-card-title">Prompts</h3></div>
-        <a class="btn btn-sm btn-outline-primary" href="@Model.PromptEditorPath()">New prompt</a>
-    </div>
-    <div class="card-body">
-        <p class="text-secondary small">Choose a prompt each time you run a review. TradeFoundry always adds its evidence rules after your prompt, so a custom prompt can change the focus and tone but not how journal content is treated. Each review keeps a copy of the exact instructions it used.</p>
-        @foreach (var prompt in Model.Prompts)
+@{
+    async Task PromptRows(IReadOnlyList<AiReviewPrompt> prompts, string defaultId, string pastRuns)
+    {
+        foreach (var prompt in prompts)
         {
-            var isDefault = prompt.Id == Model.DefaultPromptId;
+            var isDefault = prompt.Id == defaultId;
+            var confirmText = $"return confirm('Remove this prompt? Past {pastRuns} keep their copy of its instructions.');";
             <div class="tf-ai-prompt-row border-top py-2">
                 <div>
                     <a href="@Model.PromptEditorPath(prompt.Id)"><strong>@prompt.Name</strong></a>
@@ -220,11 +218,65 @@
                     @if (!prompt.BuiltIn)
                     {
                         <a class="btn btn-sm btn-outline-secondary" href="@Model.PromptEditorPath(prompt.Id)">Edit</a>
-                        <form method="post" action="@($"{Model.BasePath}?handler=ArchivePrompt")" onsubmit="return confirm('Remove this prompt? Past reviews keep their copy of its instructions.');">@Html.AntiForgeryToken()<input type="hidden" name="promptId" value="@prompt.Id" /><button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form>
+                        <form method="post" action="@($"{Model.BasePath}?handler=ArchivePrompt")" onsubmit="@confirmText">@Html.AntiForgeryToken()<input type="hidden" name="promptId" value="@prompt.Id" /><button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form>
                     }
                 </div>
             </div>
         }
+    }
+}
+
+<section class="card tf-card mt-3" id="prompts">
+    <div class="card-header">
+        <div><div class="tf-kicker">REVIEW PROMPTS</div><h3 class="tf-card-title">Prompts</h3></div>
+        <a class="btn btn-sm btn-outline-primary" href="@Model.PromptEditorPath()">New prompt</a>
+    </div>
+    <div class="card-body">
+        <p class="text-secondary small">Choose a prompt each time you run a review. TradeFoundry always adds its evidence rules after your prompt, so a custom prompt can change the focus and tone but not how journal content is treated. Each review keeps a copy of the exact instructions it used.</p>
+        @{ await PromptRows(Model.Prompts, Model.DefaultPromptId, "reviews"); }
+    </div>
+</section>
+
+<section class="card tf-card mt-3" id="next-day-brief">
+    <div class="card-header">
+        <div><div class="tf-kicker">NEXT-DAY BRIEF</div><h3 class="tf-card-title">Automatic briefs</h3></div>
+    </div>
+    <div class="card-body">
+        <p class="text-secondary small">When this is on, TradeFoundry writes the next session's brief for @(Model.Journal?.Name ?? "this journal") after the time below, using the default brief prompt. It runs only while the app is open, skips evenings when nothing changed, and catches up before 09:30 if the computer was off. It uses your ChatGPT plan like any other review.</p>
+        <form method="post" action="@($"{Model.BasePath}?handler=SaveBriefSchedule")" class="row g-3 align-items-end">
+            @Html.AntiForgeryToken()
+            <div class="col-12 col-md-auto">
+                <label class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" name="BriefAuto" value="true" checked="@Model.BriefSettings.Auto" />
+                    <span class="form-check-label">Write tomorrow's brief automatically</span>
+                </label>
+            </div>
+            <div class="col-6 col-md-auto">
+                <label class="form-label" for="brief-time">After (local time)</label>
+                <input class="form-control" id="brief-time" type="time" name="BriefTime" value="@Model.BriefSettings.Time" required />
+            </div>
+            <div class="col-6 col-md-auto">
+                <label class="form-label" for="brief-lookback">Look back</label>
+                <select class="form-select" id="brief-lookback" name="BriefLookback">
+                    @foreach (var n in new[] { 3, 5, 10 })
+                    {
+                        <option value="@n" selected="@(Model.BriefSettings.Lookback == n)">@n sessions</option>
+                    }
+                </select>
+            </div>
+            <div class="col-12 col-md-auto"><button class="btn btn-primary" type="submit">Save</button></div>
+        </form>
+    </div>
+</section>
+
+<section class="card tf-card mt-3" id="brief-prompts">
+    <div class="card-header">
+        <div><div class="tf-kicker">BRIEF PROMPTS</div><h3 class="tf-card-title">Next-day brief prompts</h3></div>
+        <a class="btn btn-sm btn-outline-primary" href="@Model.PromptEditorPath(null, AiRunScopes.NextDay)">New brief prompt</a>
+    </div>
+    <div class="card-body">
+        <p class="text-secondary small">Brief prompts shape what the next-day brief focuses on. As with review prompts, TradeFoundry adds its own rules after yours: every claim must cite the evidence, and suggested limits can only tighten your trading rules.</p>
+        @{ await PromptRows(Model.BriefPrompts, Model.DefaultBriefPromptId, "briefs"); }
     </div>
 </section>
 

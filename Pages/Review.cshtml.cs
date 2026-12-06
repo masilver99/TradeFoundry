@@ -61,6 +61,8 @@ public class ReviewModel : PageModel
     public MaeTargetSettings MaeTargets { get; private set; } = new();
     public string? ErrorMessage { get; private set; }
     public string? NoticeMessage { get; private set; }
+    /// <summary>The session plan card; null when the plan can't be loaded.</summary>
+    public SessionPlanCardViewModel? SessionPlanCard { get; private set; }
     public DailyReviewTrade[] DayTrades => Day.CompletedTrades.Concat(Day.OpenTrades).ToArray();
     public DailyReviewTrade? ActiveTrade => DayTrades.FirstOrDefault(item => item.Trade.ReviewKey == Focus) ?? DayTrades.FirstOrDefault();
 
@@ -78,6 +80,7 @@ public class ReviewModel : PageModel
             DailyJournalStateJson = Day.DailyJournal.Text;
             Focus = ActiveTrade?.Trade.ReviewKey;
             BuildDayInsights();
+            BuildSessionPlanCard(date);
         }
         catch (InvalidOperationException)
         {
@@ -674,6 +677,20 @@ public class ReviewModel : PageModel
     private bool _filterResolved;
 
     /// <summary>Builds the day statistics and every completed trade's report card from one read of the journal.</summary>
+    private void BuildSessionPlanCard(DateOnly date)
+    {
+        var journal = Day.Journal.Id == Guid.Empty ? _database.GetJournal(JournalId) : Day.Journal;
+        if (journal is null) return;
+        var plan = _database.GetSessionPlan(JournalId, date);
+        var checks = plan.Exists
+            ? SessionPlanCheck.Check(plan, Day.CompletedTrades.Select(item => item.Trade), journal.TimeZone, _database.GetSessionPlanHistory(JournalId, date))
+            : Array.Empty<DayFlag>();
+        var aiEnabled = HttpContext?.RequestServices.GetService(typeof(Microsoft.Extensions.Options.IOptions<AiOptions>)) is Microsoft.Extensions.Options.IOptions<AiOptions> options && options.Value.Enabled;
+        SessionPlanCard = new SessionPlanCardViewModel(JournalId, date, plan, checks, aiEnabled,
+            $"/journal/{JournalId:D}/review?date={date:yyyy-MM-dd}", _database.GetDailyLimitSettings(JournalId).MaxDailyLoss,
+            TempData?["SessionPlanFlash"] as string, TempData?["SessionPlanFlashTone"] as string);
+    }
+
     private void BuildDayInsights()
     {
         if (Day.CompletedTradeCount == 0) return;
@@ -754,4 +771,13 @@ public class ReviewModel : PageModel
     }
 
     private static string? FirstTradeKey(DailyReviewModel day) => day.CompletedTrades.Concat(day.OpenTrades).Select(item => item.Trade.ReviewKey).FirstOrDefault();
+}
+
+/// <summary>The Review page's session plan card: the plan, how the day's trades compare, and the experiment result.</summary>
+public sealed record SessionPlanCardViewModel(Guid JournalId, DateOnly Date, SessionPlan Plan, IReadOnlyList<DayFlag> Checks, bool AiEnabled,
+    string ReturnUrl, decimal? RuleMaxLoss, string? Flash, string? FlashTone)
+{
+    public string DateText => Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+    public string ActionPath(string handler) => $"/journal/{JournalId:D}/next-day?handler={handler}&date={DateText}";
+    public string BriefPath => $"/journal/{JournalId:D}/next-day?date={DateText}";
 }

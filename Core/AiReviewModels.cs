@@ -1,5 +1,15 @@
 namespace TradeFoundry.Core;
 
+/// <summary>What an AI run is for. Stored in <c>ai_review_runs.scope</c> and <c>ai_review_prompts.scope</c>.</summary>
+public static class AiRunScopes
+{
+    public const string Day = "day";
+    /// <summary>A brief that prepares the trader for a session; the run's review date is that session.</summary>
+    public const string NextDay = "next_day";
+
+    public static bool IsKnown(string? scope) => scope is Day or NextDay;
+}
+
 public static class AiReviewRunStatus
 {
     public const string Running = "running";
@@ -16,7 +26,7 @@ public sealed class AiReviewRun
 {
     public Guid Id { get; init; }
     public Guid JournalId { get; init; }
-    public string Scope { get; init; } = "day";
+    public string Scope { get; init; } = AiRunScopes.Day;
     public DateOnly ReviewDate { get; init; }
     public string? ReviewKey { get; init; }
     public string PromptId { get; init; } = string.Empty;

@@ -1,0 +1,49 @@
+@model TradeFoundry.Core.Journal
+@using System.Globalization
+@using TradeFoundry.Core
+@using TradeFoundry.Services.Ai
+@inject Microsoft.Extensions.Options.IOptions<AiOptions> AiSettings
+@inject NextDayBriefService Briefs
+@inject IAiReviewProvider Provider
+@inject TradeFoundry.Data.TradeFoundryDb Database
+@{
+    if (!AiSettings.Value.Enabled) { return; }
+    var target = NextDayBriefDates.Default(DateTimeOffset.UtcNow, Model.TimeZone);
+    var run = Briefs.LatestCompleted(Model.Id, target);
+    var path = $"/journal/{Model.Id:D}/next-day?date={target.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+    NextDayBriefView? view = null;
+    if (run is not null)
+    {
+        var manifest = NextDayBriefManifest.FromJson(run.BundleManifestJson) ?? new NextDayBriefManifest { TargetDate = run.ReviewDate };
+        view = NextDayBriefOutput.TryParse(run.OutputText)?.Normalize(manifest);
+    }
+    var plan = Database.GetSessionPlan(Model.Id, target);
+    if (view is null && !Provider.GetStatus().CanRun) { return; }
+    string Money(decimal value) => value.ToString("C0", CultureInfo.GetCultureInfo("en-US"));
+    var maxLoss = plan.MaxLoss ?? view?.MaxLoss;
+    var maxTrades = plan.MaxTrades ?? view?.MaxTrades;
+    var stopTime = plan.StopTime ?? view?.StopTime;
+}
+<section class="card tf-card tf-brief-overview-card mb-3" aria-labelledby="overview-brief-heading">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+            <div>
+                <div class="tf-kicker">NEXT-DAY BRIEF · @target.ToString("dddd, MMM d", CultureInfo.InvariantCulture).ToUpperInvariant()@(plan.HasContent ? " · PLAN SAVED" : string.Empty)</div>
+                <h2 id="overview-brief-heading" class="tf-card-title mb-0">@(view is null ? "No brief yet for the next session" : view.Headline)</h2>
+            </div>
+            <a class="btn btn-sm @(view is null ? "btn-primary" : "btn-outline-secondary")" href="@path">@(view is null ? "Write the brief" : "Open brief")</a>
+        </div>
+        @if (maxLoss.HasValue || maxTrades.HasValue || stopTime.HasValue)
+        {
+            <div class="tf-brief-guardrails">
+                @if (maxLoss is { } loss) { <div class="tf-brief-guardrail"><div class="tf-kicker">MAX LOSS</div><div class="tf-brief-guardrail-value">@Money(loss)</div></div> }
+                @if (maxTrades is { } trades) { <div class="tf-brief-guardrail"><div class="tf-kicker">MAX TRADES</div><div class="tf-brief-guardrail-value">@trades</div></div> }
+                @if (stopTime is { } stop) { <div class="tf-brief-guardrail"><div class="tf-kicker">NO NEW ENTRIES FROM</div><div class="tf-brief-guardrail-value">@stop.ToString("HH:mm", CultureInfo.InvariantCulture)</div></div> }
+            </div>
+        }
+        @if (view?.WatchOuts.FirstOrDefault() is { } watch)
+        {
+            <p class="mb-0 mt-2 small"><strong>Watch out:</strong> @watch.Text</p>
+        }
+    </div>
+</section>

@@ -36,6 +36,8 @@
         const runs = panel.querySelector("[data-ai-review-runs]");
         const token = () => panel.querySelector('input[name="__RequestVerificationToken"]')?.value ?? "";
         let activeRunId = null;
+        const runningLabel = panel.dataset.runningLabel || "Reviewing…";
+        const readingLabel = panel.dataset.readingLabel || "the model is reading your day";
 
         const estimate = panel.querySelector("[data-ai-token-estimate]");
         const imageCount = panel.querySelector("[data-ai-image-count]");
@@ -97,7 +99,7 @@
                 }
                 window.setTimeout(() => { button.textContent = "Copy"; }, 2000);
             } else if (event.target.closest("[data-ai-review-delete]")) {
-                if (!window.confirm("Delete this AI review? This can't be undone.")) return;
+                if (!window.confirm(panel.dataset.deleteConfirm || "Delete this AI review? This can't be undone.")) return;
                 const response = await post(`${base}?handler=Delete&runId=${encodeURIComponent(article.dataset.aiReviewRun)}`);
                 if (response.ok) article.remove();
             }
@@ -107,7 +109,7 @@
 
         function track(runId) {
             activeRunId = runId;
-            setRunning(true, "Reviewing…");
+            setRunning(true, runningLabel);
             const poll = async () => {
                 let status;
                 try {
@@ -119,8 +121,8 @@
                 if (status && status.status === "running") {
                     const seconds = Math.round(status.elapsedSeconds);
                     progressText.textContent = status.characters > 0
-                        ? `Reviewing… ${seconds}s · receiving the review (${status.characters.toLocaleString()} characters)`
-                        : `Reviewing… ${seconds}s · the model is reading your day`;
+                        ? `${runningLabel} ${seconds}s · receiving the response (${status.characters.toLocaleString()} characters)`
+                        : `${runningLabel} ${seconds}s · ${readingLabel}`;
                     window.setTimeout(poll, 1000);
                     return;
                 }

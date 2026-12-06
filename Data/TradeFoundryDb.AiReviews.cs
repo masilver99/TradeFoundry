@@ -110,13 +110,52 @@ public sealed partial class TradeFoundryDb
         return reader.Read() ? ReadAiReviewRun(reader) : null;
     }
 
-    public IReadOnlyList<AiReviewRun> GetAiReviewRunsForDay(Guid journalId, DateOnly date, int limit = 20)
+    public IReadOnlyList<AiReviewRun> GetAiReviewRunsForDay(Guid journalId, DateOnly date, int limit = 20) =>
+        GetAiReviewRuns(journalId, AiRunScopes.Day, date, limit);
+
+    public IReadOnlyList<AiReviewRun> GetAiReviewRuns(Guid journalId, string scope, DateOnly date, int limit = 20)
     {
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {AiReviewRunColumns} FROM ai_review_runs WHERE journal_id=$journal AND review_date=$date AND scope='day' ORDER BY created_utc DESC LIMIT $limit";
+        command.CommandText = $"SELECT {AiReviewRunColumns} FROM ai_review_runs WHERE journal_id=$journal AND review_date=$date AND scope=$scope ORDER BY created_utc DESC LIMIT $limit";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         command.Parameters.AddWithValue("$date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$scope", scope);
+        command.Parameters.AddWithValue("$limit", limit);
+        using var reader = command.ExecuteReader();
+        var runs = new List<AiReviewRun>();
+        while (reader.Read()) runs.Add(ReadAiReviewRun(reader));
+        return runs;
+    }
+
+    /// <summary>The newest completed run of a scope for each date in the inclusive range.</summary>
+    public IReadOnlyDictionary<DateOnly, AiReviewRun> GetLatestCompletedAiReviewRuns(Guid journalId, string scope, DateOnly from, DateOnly to)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {AiReviewRunColumns} FROM ai_review_runs WHERE journal_id=$journal AND scope=$scope AND status='completed' AND review_date BETWEEN $from AND $to ORDER BY review_date, created_utc DESC";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.Parameters.AddWithValue("$scope", scope);
+        command.Parameters.AddWithValue("$from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$to", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        using var reader = command.ExecuteReader();
+        var runs = new Dictionary<DateOnly, AiReviewRun>();
+        while (reader.Read())
+        {
+            var run = ReadAiReviewRun(reader);
+            runs.TryAdd(run.ReviewDate, run);
+        }
+        return runs;
+    }
+
+    /// <summary>Completed runs of a scope, newest first, across dates.</summary>
+    public IReadOnlyList<AiReviewRun> GetRecentCompletedAiReviewRuns(Guid journalId, string scope, int limit)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {AiReviewRunColumns} FROM ai_review_runs WHERE journal_id=$journal AND scope=$scope AND status='completed' ORDER BY review_date DESC, created_utc DESC LIMIT $limit";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.Parameters.AddWithValue("$scope", scope);
         command.Parameters.AddWithValue("$limit", limit);
         using var reader = command.ExecuteReader();
         var runs = new List<AiReviewRun>();

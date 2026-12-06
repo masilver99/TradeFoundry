@@ -77,6 +77,7 @@ else
 @if (AiReviewOptions.Value.Enabled)
 {
     <button type="button" class="btn btn-outline-secondary" data-ai-review-open data-panel-url="@($"/journal/{Model.JournalId:D}/ai-review?handler=Panel&date={dateText}")" title="Ask AI to review this trading day">AI review</button>
+    <a class="btn btn-outline-secondary" href="@($"/journal/{Model.JournalId:D}/next-day?date={TradeFoundry.Services.Ai.NextDayBriefDates.After(selectedDate):yyyy-MM-dd}")" title="Write the brief for the session after this day">Next-day brief</a>
 }
 <button type="button" class="btn btn-outline-secondary tf-review-shortcuts-button" data-review-shortcuts title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button></header>
     @if (Model.FilterScope is { IsActive: true } filterScope && (Model.Day.OutsideFilterDates || Model.Day.HiddenTradeCount > 0))
@@ -186,6 +187,10 @@ else
         </div>
     </form>
 </dialog>
+    @if (Model.SessionPlanCard is not null)
+    {
+        <partial name="_SessionPlan" model="Model.SessionPlanCard" />
+    }
     @if (allTrades.Length == 0)
     {
         <div class="card tf-card tf-review-empty">

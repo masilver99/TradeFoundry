@@ -72,6 +72,9 @@ public sealed record DayReviewManifest
 
 public sealed record DayReviewBundle(string EvidenceText, DayReviewManifest Manifest);
 
+/// <summary>The trader's plan for the reviewed session and how the session measured up to it.</summary>
+public sealed record DayReviewPlanEvidence(SessionPlan Plan, IReadOnlyList<DayFlag> Checks);
+
 /// <summary>Resolves stored journal images to files. Kept behind an interface so bundles can be tested without a file store.</summary>
 public interface IDayReviewImageResolver
 {
@@ -108,7 +111,7 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
     public const int EstimatedTokensPerImage = 3300;
     private const int MaxImageEdge = 2048;
 
-    public DayReviewBundle Describe(DailyReviewModel day, AiImageSelection? selection = null, int maxImages = DefaultMaxImages, string? imageDetail = null)
+    public DayReviewBundle Describe(DailyReviewModel day, AiImageSelection? selection = null, int maxImages = DefaultMaxImages, string? imageDetail = null, DayReviewPlanEvidence? plan = null)
     {
         var journal = day.Journal;
         var zone = ResolveZone(journal.TimeZone);
@@ -174,7 +177,7 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         }
 
         var journalText = LexicalPlainText.Extract(day.DailyJournal.Text).Trim();
-        var evidence = BuildEvidence(day, trades, labeled, journalText, zone);
+        var evidence = BuildEvidence(day, trades, labeled, journalText, zone, plan);
         var manifest = new DayReviewManifest
         {
             Date = day.Date,
@@ -318,7 +321,7 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         }
     }
 
-    private static string BuildEvidence(DailyReviewModel day, DailyReviewTrade[] trades, IReadOnlyList<AiBundleImage> images, string journalText, TimeZoneInfo zone)
+    private static string BuildEvidence(DailyReviewModel day, DailyReviewTrade[] trades, IReadOnlyList<AiBundleImage> images, string journalText, TimeZoneInfo zone, DayReviewPlanEvidence? plan)
     {
         var journal = day.Journal;
         var currency = string.IsNullOrWhiteSpace(journal.Currency) ? "USD" : journal.Currency;
@@ -353,6 +356,8 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
             text.Append("Not rated.\n\n");
         }
 
+        if (plan is not null) AppendPlan(text, plan, currency);
+
         text.Append("## Trader's daily journal\n");
         text.Append(journalText.Length == 0 ? "No daily journal entry.\n" : $"\"\"\"\n{journalText}\n\"\"\"\n");
         var dailyImages = images.Where(i => i.Kind == "daily").ToArray();
@@ -376,9 +381,37 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         if (trades.Length == 0) text.Append("No trades on this day.\n");
         for (var index = 0; index < trades.Length; index++)
             AppendTrade(text, index + 1, trades[index], images.Where(i => i.Kind is "trade" or "chart" && i.TradeNumber == index + 1).ToArray(), zone, currency);
-        // Journal content must not be able to close the evidence block and pose as instructions.
-        var body = EvidenceTag().Replace(text.ToString(), match => match.Value.Replace('<', '‹').Replace('>', '›'));
+        return WrapEvidence(text.ToString());
+    }
+
+    /// <summary>Wraps evidence in its tags. Journal content must not be able to close the block and pose as instructions.</summary>
+    internal static string WrapEvidence(string text)
+    {
+        var body = EvidenceTag().Replace(text, match => match.Value.Replace('<', '‹').Replace('>', '›'));
         return $"<journal_evidence>\n{body}</journal_evidence>";
+    }
+
+    internal static void AppendPlan(StringBuilder text, DayReviewPlanEvidence evidence, string currency, string heading = "## Trader's plan for this session")
+    {
+        var plan = evidence.Plan;
+        text.Append(heading).Append('\n');
+        if (!string.IsNullOrWhiteSpace(plan.Focus)) text.Append("- Focus: ").Append(OneLine(plan.Focus)).Append('\n');
+        foreach (var rule in plan.Rules) text.Append("- If ").Append(OneLine(rule.If)).Append(" → then ").Append(OneLine(rule.Then)).Append('\n');
+        var guardrails = new List<string>();
+        if (plan.MaxLoss is { } maxLoss) guardrails.Add($"max loss {Money(maxLoss, currency)}");
+        if (plan.MaxTrades is { } maxTrades) guardrails.Add($"max {maxTrades} trades");
+        if (plan.StopTime.HasValue) guardrails.Add($"no new entries from {plan.StopTimeText}");
+        if (guardrails.Count > 0) text.Append("- Guardrails: ").Append(string.Join("; ", guardrails)).Append('\n');
+        if (!string.IsNullOrWhiteSpace(plan.Experiment))
+        {
+            text.Append("- Experiment: ").Append(OneLine(plan.Experiment));
+            if (!string.IsNullOrWhiteSpace(plan.SuccessMeasure)) text.Append(" (measure: ").Append(OneLine(plan.SuccessMeasure)).Append(')');
+            text.Append("; trader's result: ").Append(SessionExperimentResults.Label(plan.ExperimentResult));
+            if (!string.IsNullOrWhiteSpace(plan.ExperimentNote)) text.Append(" — \"").Append(OneLine(plan.ExperimentNote)).Append('"');
+            text.Append('\n');
+        }
+        foreach (var check in evidence.Checks) text.Append("- Check (TradeFoundry): ").Append(check.Title).Append(" · ").Append(check.Detail).Append('\n');
+        text.Append('\n');
     }
 
     [GeneratedRegex(@"</?\s*journal_evidence\s*>", RegexOptions.IgnoreCase)]
@@ -478,7 +511,7 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         _ => state.ToString().ToLowerInvariant(),
     };
 
-    private static TimeZoneInfo ResolveZone(string? id)
+    internal static TimeZoneInfo ResolveZone(string? id)
     {
         if (!string.IsNullOrWhiteSpace(id))
         {
@@ -489,13 +522,13 @@ public sealed partial class DayReviewBundleBuilder(IDayReviewImageResolver image
         return TimeZoneInfo.Utc;
     }
 
-    private static string Local(DateTimeOffset utc, TimeZoneInfo zone) =>
+    internal static string Local(DateTimeOffset utc, TimeZoneInfo zone) =>
         TimeZoneInfo.ConvertTime(utc, zone).ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 
-    private static string Duration(TimeSpan duration) =>
+    internal static string Duration(TimeSpan duration) =>
         duration.TotalHours >= 1 ? $"{(int)duration.TotalHours}h {duration.Minutes}m" : duration.TotalMinutes >= 1 ? $"{duration.Minutes}m {duration.Seconds}s" : $"{duration.Seconds}s";
 
-    private static string Money(decimal value, string currency) => $"{value.ToString("0.00", CultureInfo.InvariantCulture)} {currency}";
+    internal static string Money(decimal value, string currency) => $"{value.ToString("0.00", CultureInfo.InvariantCulture)} {currency}";
 
-    private static string OneLine(string? value) => (value ?? string.Empty).ReplaceLineEndings(" ").Trim();
+    internal static string OneLine(string? value) => (value ?? string.Empty).ReplaceLineEndings(" ").Trim();
 }

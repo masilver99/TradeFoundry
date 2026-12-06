@@ -1,0 +1,19 @@
+@page "/journal/{journalId:guid}/next-day"
+@model TradeFoundry.Pages.NextDayBriefModel
+@{
+    ViewData["Title"] = "Next-day brief";
+    ViewData["PageKicker"] = "TRADEFOUNDRY / TRADE / NEXT-DAY BRIEF";
+    ViewData["ActiveNav"] = "next-day";
+}
+
+@if (Model.Flash is { } flash)
+{
+    <div class="alert tf-alert @(Model.FlashTone switch { "error" => "error", "warning" => "warning", _ => "success" })">@flash</div>
+}
+<div class="card tf-card tf-ai-review-page tf-brief-page">
+    <div class="card-body" data-ai-review-container>
+        @await Html.PartialAsync("_NextDayBriefPanel", Model.Panel)
+    </div>
+</div>
+
+@section Scripts {<script src="~/js/ai-review.js" asp-append-version="true"></script><script src="~/js/next-day-brief.js" asp-append-version="true"></script>}

@@ -63,6 +63,7 @@ else
 
     var feeBreakdown = $"Exchange {overview.ExchangeFees:C2} · NFA {overview.NfaFees:C2} · Clearing {overview.ClearingFees:C2}. All-in overrides are included in the total.";
     var feesPerTrade = overview.ClosedTradeCount == 0 ? (decimal?)null : overview.Fees / overview.ClosedTradeCount;
+    <partial name="_NextDayBriefOverview" model="overview.Journal" />
     <section id="overview-metrics" class="tf-metric-grid mb-3" aria-label="Journal metrics">
         <a class="card tf-card tf-metric tf-metric-account tf-account-summary-card" href="@($"/journal/{overview.Journal.Id:D}/account")"><div class="card-body"><div class="tf-metric-label">Account balance</div><div class="tf-metric-value @(accountBalance.HasValue && accountBalance.Value < 0m ? "negative" : "positive")">@(accountBalance?.ToString("C2") ?? "—")</div><div class="tf-metric-note">@(Model.Filter?.IsActive == true ? "Whole account · not filtered" : accountTwr.HasValue ? $"{accountTwr.Value:+0.00;-0.00;0.00}% realized TWR" : "TWR unavailable")</div><div class="tf-account-card-link">Open account ledger →</div></div></a>
         <div class="card tf-card tf-metric tf-metric-accent"><div class="card-body"><div class="tf-metric-label">Net P&amp;L</div><div class="tf-metric-value @(overview.NetPnl >= 0 ? "positive" : "negative")">@overview.NetPnl.ToString("C2")</div><div class="tf-metric-note">Gross @overview.GrossPnl.ToString("C2")</div></div></div>

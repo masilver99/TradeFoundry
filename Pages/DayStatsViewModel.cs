@@ -66,28 +66,6 @@ public sealed class DayStatsViewModel
     /// Classified market days for the instrument the day traded most, falling back to ES/MES when that instrument has no bars.
     /// Only days through <paramref name="date"/> are classified, so the day reads as it did then.
     /// </summary>
-    private static (IReadOnlyList<MarketDayFeature> Days, string Symbol) LoadMarketDays(MarketProbabilityService? market, Guid journalId, DateOnly date, IReadOnlyList<Trade> trades)
-    {
-        if (market is null || trades.Count == 0) return (Array.Empty<MarketDayFeature>(), string.Empty);
-        var root = trades
-            .GroupBy(trade => InstrumentCatalog.ExtractRoot(string.IsNullOrWhiteSpace(trade.Instrument) ? trade.Symbol : trade.Instrument), StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(group => group.Count())
-            .Select(group => group.Key)
-            .First();
-        // ES and MES share one classified series.
-        var candidates = root is "ES" or "MES" ? new string?[] { null } : new string?[] { root, null };
-        try
-        {
-            foreach (var symbol in candidates)
-            {
-                var days = market.GetClassifiedDays(journalId, new MarketProbabilityQuery { Symbol = symbol, AsOfDate = date.AddDays(1) });
-                if (days.Any(day => day.TradeDate == date)) return (days, symbol ?? "ES/MES");
-            }
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
-        {
-            // Market context is optional; the rest of the day statistics still render.
-        }
-        return (Array.Empty<MarketDayFeature>(), string.Empty);
-    }
+    private static (IReadOnlyList<MarketDayFeature> Days, string Symbol) LoadMarketDays(MarketProbabilityService? market, Guid journalId, DateOnly date, IReadOnlyList<Trade> trades) =>
+        MarketDayLookup.ForTrades(market, journalId, date.AddDays(1), trades, days => days.Any(day => day.TradeDate == date));
 }

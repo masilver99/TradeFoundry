@@ -182,7 +182,13 @@ WebApplication BuildApplication(bool firstStart)
     builder.Services.AddSingleton<IDayReviewImageResolver, DayReviewImageResolver>();
     builder.Services.AddSingleton<DayReviewBundleBuilder>();
     builder.Services.AddSingleton<AiPromptLibrary>();
+    builder.Services.AddSingleton<AiRunRunner>();
     builder.Services.AddSingleton<AiReviewService>();
+    builder.Services.AddSingleton<NextDayBriefBundleBuilder>();
+    builder.Services.AddSingleton<NextDayBriefNotices>();
+    builder.Services.AddSingleton<NextDayBriefService>();
+    builder.Services.AddSingleton<NextDayBriefScheduler>();
+    builder.Services.AddHostedService(services => services.GetRequiredService<NextDayBriefScheduler>());
     builder.Services.AddSingleton<IAiReviewProvider>(services =>
         string.Equals(services.GetRequiredService<Microsoft.Extensions.Options.IOptions<AiOptions>>().Value.Provider, AiOptions.FakeProvider, StringComparison.OrdinalIgnoreCase)
             ? new FakeAiReviewProvider()

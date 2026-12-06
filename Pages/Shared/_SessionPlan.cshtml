@@ -1,0 +1,117 @@
+@model TradeFoundry.Pages.SessionPlanCardViewModel
+@using System.Globalization
+@using TradeFoundry.Core
+@{
+    var plan = Model.Plan;
+    string Money(decimal value) => value.ToString("C0", CultureInfo.GetCultureInfo("en-US"));
+    var rules = plan.Rules.Select(r => (r.If, r.Then)).ToList();
+    while (rules.Count < SessionPlan.MaxRules) rules.Add((string.Empty, string.Empty));
+}
+@if (!string.IsNullOrWhiteSpace(Model.Flash))
+{
+    <div class="alert @(Model.FlashTone switch { "error" => "alert-danger", "warning" => "alert-warning", _ => "alert-success" })" role="status">@Model.Flash</div>
+}
+@if (plan.HasContent)
+{
+    <section class="card tf-card tf-session-plan mb-3" aria-labelledby="session-plan-heading">
+        <div class="card-header">
+            <div>
+                <div class="tf-kicker">SESSION PLAN</div>
+                <h2 id="session-plan-heading" class="tf-card-title">@(string.IsNullOrWhiteSpace(plan.Focus) ? "Plan for this session" : plan.Focus)</h2>
+            </div>
+            @if (Model.AiEnabled && plan.SourceRunId is not null)
+            {
+                <a class="btn btn-sm btn-outline-secondary" href="@Model.BriefPath">From the brief</a>
+            }
+        </div>
+        <div class="card-body">
+            <div class="row g-3">
+                @if (plan.Rules.Count > 0)
+                {
+                    <div class="col-lg-6">
+                        <div class="tf-kicker mb-1">IF-THEN RULES</div>
+                        <ul class="tf-brief-rules">
+                            @foreach (var rule in plan.Rules)
+                            {
+                                <li><span class="tf-brief-rule-box" aria-hidden="true"></span><span><strong>If</strong> @rule.If, <strong>then</strong> @rule.Then</span></li>
+                            }
+                        </ul>
+                    </div>
+                }
+                <div class="col-lg-6">
+                    <div class="tf-kicker mb-1">HOW THE DAY COMPARED</div>
+                    @if (Model.Checks.Count == 0)
+                    {
+                        <p class="text-secondary small mb-0">No guardrails in this plan.</p>
+                    }
+                    else
+                    {
+                        <ul class="tf-session-plan-flags">
+                            @foreach (var check in Model.Checks)
+                            {
+                                <li class="is-@check.Tone"><strong>@check.Title</strong> <span class="text-secondary small">@check.Detail</span></li>
+                            }
+                        </ul>
+                    }
+                </div>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(plan.Experiment))
+            {
+                <div class="border-top mt-3 pt-3">
+                    <div class="tf-kicker mb-1">EXPERIMENT</div>
+                    <p class="mb-1">@plan.Experiment</p>
+                    @if (!string.IsNullOrWhiteSpace(plan.SuccessMeasure)) { <p class="small text-secondary mb-2">Measure: @plan.SuccessMeasure</p> }
+                    <form method="post" action="@Model.ActionPath("PlanResult")" class="d-flex flex-wrap gap-2 align-items-center">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="revision" value="@plan.Revision" />
+                        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                        <span class="small text-secondary">Did you run it?</span>
+                        @foreach (var result in new[] { SessionExperimentResults.Followed, SessionExperimentResults.Partly, SessionExperimentResults.NotFollowed })
+                        {
+                            <button class="btn btn-sm tf-brief-outcome-button" type="submit" name="result" value="@result" aria-pressed="@(plan.ExperimentResult == result ? "true" : "false")">@SessionExperimentResults.Label(result)</button>
+                        }
+                        <input class="form-control form-control-sm tf-session-plan-note" name="note" maxlength="@SessionPlan.MaxNoteLength" placeholder="Note (optional)" value="@plan.ExperimentNote" aria-label="Experiment note" />
+                    </form>
+                </div>
+            }
+        </div>
+    </section>
+}
+<details class="tf-brief-accept mb-3">
+    <summary class="btn btn-sm btn-outline-secondary">@(plan.HasContent ? "Edit plan" : "Write a plan for this session")</summary>
+    <form method="post" action="@Model.ActionPath("SavePlan")" class="tf-brief-plan-form mt-2">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="revision" value="@plan.Revision" />
+        @if (plan.SourceRunId is { } sourceRunId) { <input type="hidden" name="sourceRunId" value="@sourceRunId" /> }
+        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+        <label class="form-label w-100">Focus
+            <input class="form-control" name="focus" maxlength="@SessionPlan.MaxFocusLength" value="@plan.Focus" />
+        </label>
+        <div class="form-label mb-1">If-then rules</div>
+        @foreach (var (ifText, thenText) in rules)
+        {
+            <div class="tf-brief-plan-rule">
+                <input class="form-control form-control-sm" name="ruleIf" placeholder="If…" maxlength="@SessionPlan.MaxRulePartLength" value="@ifText" />
+                <input class="form-control form-control-sm" name="ruleThen" placeholder="then…" maxlength="@SessionPlan.MaxRulePartLength" value="@thenText" />
+            </div>
+        }
+        <div class="row g-2 mt-1">
+            <div class="col-sm-4"><label class="form-label w-100">Max loss
+                <input class="form-control" name="maxLoss" inputmode="decimal" value="@plan.MaxLoss?.ToString("0.##", CultureInfo.InvariantCulture)" placeholder="@(Model.RuleMaxLoss is { } r ? $"rule {Money(r)}" : "none")" />
+            </label></div>
+            <div class="col-sm-4"><label class="form-label w-100">Max trades
+                <input class="form-control" name="maxTrades" inputmode="numeric" value="@plan.MaxTrades?.ToString(CultureInfo.InvariantCulture)" />
+            </label></div>
+            <div class="col-sm-4"><label class="form-label w-100">No new entries from
+                <input class="form-control" name="stopTime" type="time" value="@plan.StopTimeText" />
+            </label></div>
+        </div>
+        <label class="form-label w-100 mt-1">Experiment
+            <textarea class="form-control" name="experiment" rows="2" maxlength="@SessionPlan.MaxExperimentLength">@plan.Experiment</textarea>
+        </label>
+        <label class="form-label w-100">How you'll measure it
+            <input class="form-control" name="successMeasure" maxlength="@SessionPlan.MaxExperimentLength" value="@plan.SuccessMeasure" />
+        </label>
+        <button class="btn btn-primary btn-sm" type="submit">Save plan</button>
+    </form>
+</details>

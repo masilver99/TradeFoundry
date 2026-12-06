@@ -33,6 +33,9 @@ public class AiSettingsModel : PageModel
     [BindProperty] public string? ModelSlug { get; set; }
     [BindProperty] public string? ReasoningEffort { get; set; }
     [BindProperty] public string? ImageDetail { get; set; }
+    [BindProperty] public bool BriefAuto { get; set; }
+    [BindProperty] public string? BriefTime { get; set; }
+    [BindProperty] public int BriefLookback { get; set; }
 
     public Journal? Journal { get; private set; }
     public bool Enabled => _options.Enabled;
@@ -51,7 +54,12 @@ public class AiSettingsModel : PageModel
     public string BasePath => $"/journal/{JournalId:D}/settings/ai";
     public IReadOnlyList<AiReviewPrompt> Prompts { get; private set; } = Array.Empty<AiReviewPrompt>();
     public string DefaultPromptId { get; private set; } = AiReviewPrompts.DefaultDayReview.Id;
-    public string PromptEditorPath(string? id = null) => $"{BasePath}/prompt" + (id is null ? string.Empty : $"?id={Uri.EscapeDataString(id)}");
+    public IReadOnlyList<AiReviewPrompt> BriefPrompts { get; private set; } = Array.Empty<AiReviewPrompt>();
+    public string DefaultBriefPromptId { get; private set; } = NextDayBriefPrompts.DefaultBrief.Id;
+    public NextDayBriefSettings BriefSettings { get; private set; } = new();
+    public string PromptEditorPath(string? id = null, string? scope = null) => $"{BasePath}/prompt" + (id is not null
+        ? $"?id={Uri.EscapeDataString(id)}"
+        : scope is not null && scope != AiRunScopes.Day ? $"?scope={Uri.EscapeDataString(scope)}" : string.Empty);
 
     public AiModel? SelectedModel =>
         Models.FirstOrDefault(m => m.Slug == Status.Model) ?? Models.FirstOrDefault(m => m.SupportsImages) ?? Models.FirstOrDefault();
@@ -67,6 +75,9 @@ public class AiSettingsModel : PageModel
         if (!Enabled) return Page();
         Prompts = _prompts.List();
         DefaultPromptId = _prompts.GetDefault().Id;
+        BriefPrompts = _prompts.List(AiRunScopes.NextDay);
+        DefaultBriefPromptId = _prompts.GetDefault(AiRunScopes.NextDay).Id;
+        BriefSettings = NextDayBriefSettings.Load(_database, JournalId);
 
         SignInProgress = _signIn.Current;
         if (SignInProgress.State == ChatGptSignInState.Succeeded)
@@ -154,8 +165,9 @@ public class AiSettingsModel : PageModel
         if (!Enabled || _database.GetJournal(JournalId) is null) return NotFound();
         try
         {
-            _prompts.SetDefault(promptId);
-            return Flash($"\u201c{_prompts.GetDefault().Name}\u201d is now the default review prompt.", "success");
+            var scope = _prompts.ScopeOf(promptId) ?? AiRunScopes.Day;
+            _prompts.SetDefault(promptId, scope);
+            return Flash($"\u201c{_prompts.GetDefault(scope).Name}\u201d is now the default {(scope == AiRunScopes.NextDay ? "brief" : "review")} prompt.", "success");
         }
         catch (InvalidOperationException ex) { return Flash(ex.Message, "error"); }
     }
@@ -176,9 +188,23 @@ public class AiSettingsModel : PageModel
         if (!Enabled || _database.GetJournal(JournalId) is null) return NotFound();
         try
         {
-            var name = _prompts.Find(promptId)?.Name ?? "The prompt";
+            var name = _prompts.Find(promptId, _prompts.ScopeOf(promptId) ?? AiRunScopes.Day)?.Name ?? "The prompt";
             _prompts.Archive(promptId);
             return Flash($"\u201c{name}\u201d was removed. Past reviews that used it keep their copy of its instructions.", "success");
+        }
+        catch (InvalidOperationException ex) { return Flash(ex.Message, "error"); }
+    }
+
+    public IActionResult OnPostSaveBriefSchedule()
+    {
+        if (!Enabled || _database.GetJournal(JournalId) is null) return NotFound();
+        try
+        {
+            var time = string.IsNullOrWhiteSpace(BriefTime) ? "17:30" : BriefTime.Trim();
+            NextDayBriefSettings.Save(_database, JournalId, new NextDayBriefSettings { Auto = BriefAuto, Time = time, Lookback = BriefLookback });
+            return Flash(BriefAuto
+                ? $"TradeFoundry will write the next session's brief after {time} on days the app is running."
+                : "Automatic briefs are off. You can still write one from the Next-day brief page.", "success");
         }
         catch (InvalidOperationException ex) { return Flash(ex.Message, "error"); }
     }

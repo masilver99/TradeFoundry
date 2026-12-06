@@ -1771,6 +1771,50 @@ a.tf-ai-review-chip:hover { color: var(--tf-ink); }
 .tf-ai-review-sent summary { cursor: pointer; color: var(--tf-muted, #8b949e); }
 .tf-ai-review-raw { white-space: pre-wrap; max-height: 320px; overflow: auto; font-size: .8rem; background: rgba(0, 0, 0, .2); padding: 8px; border-radius: 4px; }
 
+/* Next-day brief */
+.tf-brief-heading { flex-wrap: wrap; }
+.tf-brief-date-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.tf-brief-headline { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; font-size: 1.15rem; font-weight: 600; border-left: 3px solid var(--tf-gold); padding: 6px 0 6px 12px; margin-bottom: 12px; }
+.tf-brief-block { border: 1px solid var(--tf-line); border-radius: 6px; padding: 10px 12px; height: 100%; }
+.tf-brief-watch { border-left: 3px solid #d29922; }
+.tf-brief-worked { border-left: 3px solid #3fb950; }
+.tf-brief-rules { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.tf-brief-rules li { display: flex; gap: 10px; align-items: flex-start; }
+.tf-brief-rule-box { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 3px; border: 1.5px solid var(--tf-line); border-radius: 3px; }
+.tf-brief-guardrails { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.tf-brief-guardrail { border: 1px solid var(--tf-line); border-radius: 6px; padding: 8px 10px; }
+.tf-brief-guardrail-value { font-size: 1.25rem; font-weight: 600; }
+.tf-brief-uncited { font-size: .72rem; color: var(--tf-muted, #8b949e); font-style: italic; }
+.tf-brief-chip-stat { cursor: help; }
+.tf-brief-chip-unknown { text-decoration: line-through; opacity: .7; }
+.tf-brief-stat-detail { display: inline-block; font-size: .75rem; color: var(--tf-muted, #8b949e); margin-left: 4px; }
+.tf-brief-feedback { display: inline-flex; gap: 2px; margin-left: 6px; vertical-align: middle; opacity: .55; transition: opacity .15s; }
+li:hover > .tf-brief-feedback, li:focus-within > .tf-brief-feedback, .tf-brief-feedback:hover, .tf-brief-feedback:focus-within,
+.tf-brief-feedback[data-useful]:not([data-useful=""]), .tf-brief-feedback[data-outcome]:not([data-outcome=""]) { opacity: 1; }
+@media (hover: none) { .tf-brief-feedback { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tf-brief-feedback { transition: none; } }
+.tf-brief-feedback.is-saving { opacity: .4; }
+.tf-brief-feedback.is-error button { border-color: #f85149; }
+.tf-brief-feedback-button, .tf-brief-outcome-button { border: 1px solid var(--tf-line); background: transparent; color: var(--tf-ink); border-radius: 999px; font-size: .72rem; line-height: 1.4; padding: 0 6px; }
+.tf-brief-feedback-button[aria-pressed="true"], .tf-brief-outcome-button[aria-pressed="true"] { background: rgba(var(--tf-gold-rgb), .18); border-color: var(--tf-gold); }
+.tf-brief-accept > summary { list-style: none; display: inline-block; }
+.tf-brief-accept > summary::-webkit-details-marker { display: none; }
+.tf-brief-plan-form { border: 1px solid var(--tf-line); border-radius: 6px; padding: 12px; }
+.tf-brief-plan-rule { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+.tf-session-plan .tf-brief-rules li { align-items: center; }
+.tf-session-plan-flags { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
+.tf-session-plan-flags li::before { content: "●"; margin-right: 6px; }
+.tf-session-plan-flags .is-warn::before { color: #d29922; }
+.tf-session-plan-flags .is-ok::before { color: #3fb950; }
+.tf-session-plan-flags .is-info::before { color: var(--tf-muted, #8b949e); }
+.tf-brief-overview-card .tf-brief-guardrails { margin-top: 8px; }
+.tf-session-plan-note { max-width: 320px; }
+@media (max-width: 576px) {
+  .tf-brief-guardrails { grid-template-columns: 1fr; }
+  .tf-brief-plan-rule { grid-template-columns: 1fr; }
+  .tf-brief-headline { flex-direction: column; }
+}
+
 /* Day stats: Trade Review and the Daily Journal stats dialog */
 .tf-day-stats { display: grid; gap: 16px; }
 .tf-day-stats-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }

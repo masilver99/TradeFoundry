@@ -46,6 +46,7 @@ public static class CommandPaletteCatalog
         }
 
         Page("Overview", "/overview", "Home", "Dashboard");
+        Page("Next-day brief", "/next-day", "Tomorrow", "Session plan", "AI brief", "Game plan", "Pre-market");
         Page("Trade Ledger", "/trades", "Trades", "Trade search", "Ledger");
         Page("Setups", "/setups", "Trading setups", "Strategies", "Setup definitions");
         Page("Tags", "/tags", "Trade tags", "Day tags", "Edit tags", "Untagged");

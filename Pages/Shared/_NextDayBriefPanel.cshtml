@@ -1,0 +1,143 @@
+@model TradeFoundry.Pages.NextDayBriefPanelViewModel
+@using System.Globalization
+@using TradeFoundry.Pages
+@using TradeFoundry.Services
+@{
+    var preview = Model.Preview;
+    var settingsUrl = $"/journal/{Model.JournalId:D}/settings/ai";
+    var manifest = preview?.Manifest;
+}
+
+<div class="tf-ai-review" data-ai-review-panel data-base-path="@Model.BasePath" data-date="@Model.DateText" data-active-run="@preview?.ActiveRunId"
+     data-running-label="Writing your brief…" data-reading-label="the model is reading your recent sessions" data-delete-confirm="Delete this brief? This can't be undone.">
+    <div hidden>@Html.AntiForgeryToken()</div>
+    <div class="tf-ai-review-heading tf-brief-heading">
+        <div>
+            <div class="tf-kicker">NEXT-DAY BRIEF</div>
+            <h3 class="tf-card-title mb-0">@Model.Target.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture)</h3>
+            <div class="small text-secondary">Uses all trades in this journal before this date, not the current filter.</div>
+        </div>
+        <form method="get" action="@Model.BasePath" class="tf-brief-date-form">
+            <label class="form-label mb-0 small">Session
+                <input class="form-control form-control-sm" type="date" name="date" value="@Model.DateText" onchange="this.form.submit()" />
+            </label>
+            <label class="form-label mb-0 small">Look back
+                <select class="form-select form-select-sm" name="lookback" onchange="this.form.submit()">
+                    @foreach (var option in new[] { 3, 5, 10 })
+                    {
+                        <option value="@option" selected="@(option == Model.Lookback ? "selected" : null)">@option sessions</option>
+                    }
+                </select>
+            </label>
+            <noscript><button class="btn btn-sm btn-outline-secondary" type="submit">Go</button></noscript>
+        </form>
+    </div>
+
+    @if (!Model.Enabled || preview is null || manifest is null)
+    {
+        <div class="alert tf-alert mt-3">AI is turned off. Set <code>Ai:Enabled</code> to <code>true</code> and restart TradeFoundry.</div>
+    }
+    else
+    {
+        @if (!preview.Connection.CanRun)
+        {
+            <div class="alert tf-alert mt-3">
+                @(preview.Problem ?? "Connect your ChatGPT plan to write briefs.")
+                <a class="btn btn-sm btn-primary ms-2" href="@settingsUrl">Open AI settings</a>
+            </div>
+        }
+        <form method="post" action="@($"{Model.BasePath}?handler=Start&date={Model.DateText}&lookback={Model.Lookback}")" class="tf-ai-review-form mt-3" data-ai-review-form>
+            <input type="hidden" name="lookback" value="@Model.Lookback" />
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="form-label">Prompt
+                        <select class="form-select" name="promptId" data-ai-prompt>
+                            @foreach (var prompt in preview.Prompts)
+                            {
+                                <option value="@prompt.Id" data-description="@prompt.Description" selected="@(prompt.Id == preview.DefaultPromptId ? "selected" : null)">@prompt.Name@(prompt.BuiltIn ? string.Empty : " (yours)")</option>
+                            }
+                        </select>
+                    </label>
+                    <div class="form-hint" data-ai-prompt-description>@(preview.Prompts.FirstOrDefault(p => p.Id == preview.DefaultPromptId)?.Description)</div>
+                    <a class="small" href="@($"{settingsUrl}#brief-prompts")">Manage brief prompts</a>
+                </div>
+                <div class="col-md-6">
+                    <div class="form-label">Model</div>
+                    <div class="tf-ai-review-model">
+                        @if (preview.Model is { } selectedModel)
+                        {
+                            <span>@selectedModel.DisplayName@(preview.ReasoningEffort is { } effort ? $" · {effort} reasoning" : string.Empty)</span>
+                        }
+                        else
+                        {
+                            <span class="text-danger">@(preview.Problem ?? "No model available")</span>
+                        }
+                        <a class="small ms-2" href="@settingsUrl">Change</a>
+                    </div>
+                </div>
+                <div class="col-12">
+                    <label class="form-label w-100">Anything to focus on? <span class="text-secondary">(optional)</span>
+                        <textarea class="form-control" name="extraInstruction" rows="2" maxlength="@TradeFoundry.Services.Ai.NextDayBriefService.MaxExtraInstructionLength" placeholder="For example: CPI is out at 8:30 tomorrow."></textarea>
+                    </label>
+                </div>
+            </div>
+
+            <div class="tf-ai-review-bundle mt-3 small">
+                What will be sent:
+                @manifest.Sessions.Count session@(manifest.Sessions.Count == 1 ? string.Empty : "s")
+                @if (manifest.Sessions.Count > 0)
+                {
+                    <span>(@manifest.Sessions[0].ToString("MMM d", CultureInfo.InvariantCulture)–@manifest.Sessions[^1].ToString("MMM d", CultureInfo.InvariantCulture))</span>
+                }
+                · @manifest.TradeCount trade@(manifest.TradeCount == 1 ? string.Empty : "s")
+                · @manifest.BaselineSessions-session baseline (@manifest.BaselineCalendarDays days)
+                · @manifest.DayReviewsIncluded AI day review@(manifest.DayReviewsIncluded == 1 ? string.Empty : "s")
+                · @manifest.Signals.Count signal@(manifest.Signals.Count == 1 ? string.Empty : "s")
+                · market data: @(string.IsNullOrEmpty(manifest.MarketSymbol) ? "none" : manifest.MarketSymbol)
+                · open experiment: @manifest.ExperimentSource
+                · roughly @manifest.EstimatedInputTokens.ToString("N0") input tokens, text only
+                @foreach (var warning in manifest.Warnings)
+                {
+                    <div class="text-warning mt-1">@warning</div>
+                }
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                <button class="btn btn-primary" type="submit" data-ai-review-start disabled="@(preview.Model is null || !manifest.HasContent || !preview.Connection.CanRun ? "disabled" : null)">Write brief</button>
+                @if (!manifest.HasContent)
+                {
+                    <span class="text-secondary small">There are no completed sessions before this date to brief from.</span>
+                }
+                <span class="small text-secondary">Using ChatGPT plan</span>
+            </div>
+            <div class="alert tf-alert error mt-3" data-ai-review-error hidden></div>
+        </form>
+
+        <div class="tf-ai-review-progress mt-3" data-ai-review-progress hidden>
+            <div class="d-flex align-items-center gap-3">
+                <div class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></div>
+                <span data-ai-review-progress-text aria-live="polite">Starting…</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-review-cancel>Cancel</button>
+            </div>
+        </div>
+    }
+
+    @if (Model.TrackRecord is { HasData: true } record)
+    {
+        <p class="small text-secondary mt-3 mb-0 tf-brief-track-record">
+            Last @record.Briefs brief@(record.Briefs == 1 ? string.Empty : "s"): @record.WatchOuts watch-out@(record.WatchOuts == 1 ? string.Empty : "s") ·
+            @record.Happened happened · @record.DidNot didn't · @record.NotApplicable n/a · @record.Unmarked unmarked ·
+            @record.Useful item@(record.Useful == 1 ? string.Empty : "s") marked useful · @record.NotUseful not useful
+        </p>
+    }
+
+    <div class="tf-ai-review-runs mt-4" data-ai-review-runs>
+        @if (preview is not null)
+        {
+            foreach (var run in preview.Runs)
+            {
+                @await Html.PartialAsync("_NextDayBriefRun", Model.RunModel(run))
+            }
+        }
+    </div>
+</div>

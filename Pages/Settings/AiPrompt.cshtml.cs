@@ -27,27 +27,39 @@ public class AiPromptModel : PageModel
     [BindProperty] public string? Name { get; set; }
     [BindProperty] public string? Description { get; set; }
     [BindProperty] public string? Body { get; set; }
+    [BindProperty(SupportsGet = true)] public string? Scope { get; set; }
 
     public AiReviewPrompt? Existing { get; private set; }
     public bool IsBuiltIn => Existing?.BuiltIn == true;
     public bool IsNew => Existing is null;
     public IReadOnlyList<string> Errors { get; private set; } = Array.Empty<string>();
-    public IReadOnlyList<string> UnknownPlaceholders => AiPromptLibrary.UnknownPlaceholders(Body);
+    private string? _existingScope;
+    public string EffectiveScope => _existingScope ?? (Scope == AiRunScopes.NextDay ? AiRunScopes.NextDay : AiRunScopes.Day);
+    public bool IsBrief => EffectiveScope == AiRunScopes.NextDay;
+    public IReadOnlyList<string> UnknownPlaceholders => AiPromptLibrary.UnknownPlaceholders(Body, EffectiveScope);
+    public IReadOnlyDictionary<string, string> Placeholders => AiPromptLibrary.PlaceholdersFor(EffectiveScope);
     public string? FlashMessage { get; private set; }
     public string SettingsPath => $"/journal/{JournalId:D}/settings/ai";
     public string EditorPath => $"{SettingsPath}/prompt";
 
     /// <summary>The full instructions a review would send, using sample values for placeholders.</summary>
-    public string PreviewInstructions => AiReviewPrompts.BuildInstructions(
-        new AiReviewPrompt("preview", Name ?? string.Empty, Description ?? string.Empty, string.IsNullOrWhiteSpace(Body) ? "(your instructions)" : Body, false),
-        extraInstruction: null, AiPromptContext.Sample);
+    public string PreviewInstructions
+    {
+        get
+        {
+            var prompt = new AiReviewPrompt("preview", Name ?? string.Empty, Description ?? string.Empty, string.IsNullOrWhiteSpace(Body) ? "(your instructions)" : Body, false);
+            return IsBrief
+                ? NextDayBriefPrompts.BuildInstructions(prompt, null, AiPromptContext.Sample)
+                : AiReviewPrompts.BuildInstructions(prompt, extraInstruction: null, AiPromptContext.Sample);
+        }
+    }
 
     public IActionResult OnGet()
     {
         if (!_options.Enabled || _database.GetJournal(JournalId) is null) return NotFound();
         if (PromptId is not null)
         {
-            Existing = _prompts.Find(PromptId);
+            Existing = FindExisting(PromptId);
             if (Existing is null) return Redirect(SettingsPath);
             Name = Existing.Name;
             Description = Existing.Description;
@@ -55,7 +67,7 @@ public class AiPromptModel : PageModel
         }
         else
         {
-            Body = AiReviewPrompts.DefaultDayReview.Body;
+            Body = IsBrief ? NextDayBriefPrompts.DefaultBrief.Body : AiReviewPrompts.DefaultDayReview.Body;
             Name = string.Empty;
         }
         FlashMessage = TempData["FlashMessage"] as string;
@@ -67,7 +79,7 @@ public class AiPromptModel : PageModel
         if (!_options.Enabled || _database.GetJournal(JournalId) is null) return NotFound();
         if (PromptId is not null)
         {
-            Existing = _prompts.Find(PromptId);
+            Existing = FindExisting(PromptId);
             if (Existing is null) return Redirect(SettingsPath);
             if (Existing.BuiltIn) return BadRequest();
         }
@@ -76,7 +88,7 @@ public class AiPromptModel : PageModel
         if (Errors.Count > 0) return Page();
         try
         {
-            var saved = Existing is null ? _prompts.Create(Name!, Description, Body!) : _prompts.Update(Existing.Id, Name!, Description, Body!);
+            var saved = Existing is null ? _prompts.Create(Name!, Description, Body!, EffectiveScope) : _prompts.Update(Existing.Id, Name!, Description, Body!);
             TempData["FlashMessage"] = "Prompt saved.";
             return Redirect($"{EditorPath}?id={Uri.EscapeDataString(saved.Id)}");
         }
@@ -85,5 +97,11 @@ public class AiPromptModel : PageModel
             Errors = [ex.Message];
             return Page();
         }
+    }
+
+    private AiReviewPrompt? FindExisting(string id)
+    {
+        _existingScope = _prompts.ScopeOf(id);
+        return _existingScope is null ? null : _prompts.Find(id, _existingScope);
     }
 }

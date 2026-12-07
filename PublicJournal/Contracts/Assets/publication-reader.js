@@ -1,7 +1,13 @@
 (() => {
   // A trade permalink (/trade/{id}) opens that trade on its day; bring it into view.
   const focused = document.querySelector(".published-trade.is-focused");
-  if (focused) focused.scrollIntoView({ block: "start" });
+  if (focused) {
+    focused.scrollIntoView({ block: "start" });
+    return;
+  }
+  // A shared day link (?date=yyyy-mm-dd, without the calendar's #day- anchor) opens on that day's entry.
+  const date = new URLSearchParams(location.search).get("date");
+  if (!location.hash && date && /^\d{4}-\d{2}-\d{2}$/.test(date)) document.getElementById(`day-${date}`)?.scrollIntoView({ block: "start" });
 })();
 
 (() => {

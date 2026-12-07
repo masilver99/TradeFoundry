@@ -563,6 +563,7 @@ public sealed class PublicationTests
         Assert.Contains("data-equity-points", reader);
         Assert.Contains(".journal-content img", reader);
         Assert.Contains("image-viewer", reader);
+        Assert.Contains("getElementById(`day-${date}`)", reader);
         Assert.Contains(".image-viewer-stage", await visitor.GetStringAsync("/publication.css"));
         Assert.Contains("<svg", await visitor.GetStringAsync("/favicon.svg"));
         using (var feedRequest = new HttpRequestMessage(HttpMethod.Get, "/feed.xml"))

@@ -200,7 +200,25 @@
                                         }
                                         <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="threads" value="@platform" checked /><span class="form-check-label">Add to the day's thread</span></label>
                                         <span class="ms-auto small text-secondary" data-share-count></span>
+                                        @if (Model.CanSummarize)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-primary" data-share-summarize="@action("Summary")"
+                                                    title="Uses your ChatGPT connection to summarize the day's journal to fit @SocialPlatforms.Label(platform)'s limit">Summarize journal</button>
+                                        }
                                     </div>
+                                    @if (Model.CanSummarize)
+                                    {
+                                        <div class="tf-share-platform-commentary mt-2" data-share-own hidden>
+                                            <label class="form-label mb-1 small">@SocialPlatforms.Label(platform) commentary
+                                                <textarea class="form-control form-control-sm" name="@($"PlatformCommentary[{platform}]")" rows="3" maxlength="5000" data-share-own-text disabled></textarea>
+                                            </label>
+                                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                                <span class="form-hint mb-0">Used on @SocialPlatforms.Label(platform) instead of the commentary above. Edit it freely.</span>
+                                                <button type="button" class="btn btn-sm btn-ghost-secondary ms-auto" data-share-own-clear>Use the shared commentary</button>
+                                            </div>
+                                        </div>
+                                    }
+                                    <p class="small mb-0 mt-1" data-share-summary-status role="status" hidden></p>
                                     @if (platform == SocialPlatforms.Threads && account.UsesApi && draft.LinkState != ShareLinkState.Ready)
                                     {
                                         <p class="form-hint mb-0">Threads posts images from the published public journal; without it, this posts text only.</p>

@@ -48,7 +48,8 @@ public sealed record ShareDraft
 }
 
 /// <summary>The trader's choices for one platform.</summary>
-public sealed record SharePlatformChoice(string Platform, bool IncludeLink, bool InThread);
+/// <summary>One platform of a share. <paramref name="Commentary"/>, when set, replaces the shared commentary on this platform only.</summary>
+public sealed record SharePlatformChoice(string Platform, bool IncludeLink, bool InThread, string? Commentary = null);
 
 /// <summary>A share from the composer. <paramref name="Image"/> is "chart" (the generated card), "attachment:{id}" or "none".</summary>
 public sealed record ShareRequest(ShareSubject Subject, string Units, string Header, string Commentary, string Image, IReadOnlyList<SharePlatformChoice> Platforms,
@@ -309,7 +310,8 @@ public sealed class SocialShareService
     {
         if (request.Platforms.Count == 0) throw new InvalidOperationException("Choose at least one platform.");
         if (string.IsNullOrWhiteSpace(request.Header)) throw new InvalidOperationException("The first line of the post can't be empty.");
-        if (request.Commentary.Length > 5000) throw new InvalidOperationException("Commentary is limited to 5,000 characters.");
+        if (request.Commentary.Length > 5000 || request.Platforms.Any(choice => choice.Commentary?.Length > 5000))
+            throw new InvalidOperationException("Commentary is limited to 5,000 characters.");
         var draft = Draft(request.Subject, request.Units);
         if (request.PublishFirst && request.Platforms.Any(choice => choice.IncludeLink) && draft.LinkState == ShareLinkState.NotPublished)
         {
@@ -348,7 +350,7 @@ public sealed class SocialShareService
             if (!SocialPlatforms.IsValid(choice.Platform)) continue;
             var account = _database.GetSocialAccount(choice.Platform);
             var link = choice.IncludeLink ? draft.LinkUrl : null;
-            var text = ComposeText(choice.Platform, account.EffectiveMaxCharacters, request.Header, request.Commentary, link);
+            var text = ComposeText(choice.Platform, account.EffectiveMaxCharacters, request.Header, string.IsNullOrWhiteSpace(choice.Commentary) ? request.Commentary : choice.Commentary, link);
             var thread = choice.InThread ? DayThread(request.Subject.JournalId, choice.Platform, draft.Subject.Date) : null;
             var id = Guid.NewGuid();
             var post = new SocialPost
@@ -394,7 +396,7 @@ public sealed class SocialShareService
             var subject = new ShareSubject(summary.Subject.JournalId, summary.Subject.Date, trade.ReviewKey);
             var draft = Draft(subject, summary.Units);
             var results = await ShareAsync(new ShareRequest(subject, summary.Units, draft.Header, "", draft.HasChart ? "chart" : "none",
-                platforms.Where(choice => live.Contains(choice.Platform)).ToArray()), cancellationToken);
+                platforms.Where(choice => live.Contains(choice.Platform)).Select(choice => choice with { Commentary = null }).ToArray()), cancellationToken);
             outcomes.AddRange(results);
             foreach (var failed in results.Where(outcome => !outcome.Post.IsLive)) live.Remove(failed.Platform);
         }

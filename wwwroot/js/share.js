@@ -32,7 +32,8 @@
         const platform = row.getAttribute("data-share-platform");
         const max = Number(row.getAttribute("data-max")) || 500;
         const withLink = row.querySelector("[data-share-link-toggle]")?.checked && link;
-        const body = commentary.value.trim();
+        const own = row.querySelector("[data-share-own-text]");
+        const body = (own && !own.disabled && own.value.trim()) || commentary.value.trim();
         const text = [header.value.trim(), body, withLink ? link : ""].filter(Boolean).join("\n\n");
         const length = count(platform, text);
         const output = row.querySelector("[data-share-count]");
@@ -44,6 +45,57 @@
     form.addEventListener("input", update);
     form.addEventListener("change", update);
     update();
+
+    // Summarize the day's journal for one platform with the AI connection; the result becomes that platform's own commentary.
+    const token = form.querySelector("input[name='__RequestVerificationToken']")?.value || "";
+    for (const row of form.querySelectorAll("[data-share-platform]")) {
+      const button = row.querySelector("[data-share-summarize]");
+      if (!button) continue;
+      const box = row.querySelector("[data-share-own]");
+      const text = row.querySelector("[data-share-own-text]");
+      const note = row.querySelector("[data-share-summary-status]");
+      const say = (message, error) => {
+        note.hidden = !message;
+        note.textContent = message || "";
+        note.classList.toggle("text-danger", !!error);
+        note.classList.toggle("text-secondary", !error);
+      };
+      button.addEventListener("click", async () => {
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = "Summarizing…";
+        say("");
+        try {
+          const withLink = !!(row.querySelector("[data-share-link-toggle]")?.checked && link);
+          const body = new URLSearchParams({
+            platform: row.getAttribute("data-share-platform"),
+            header: header.value,
+            includeLink: String(withLink),
+            __RequestVerificationToken: token,
+          });
+          const response = await fetch(button.getAttribute("data-share-summarize"), { method: "POST", body, credentials: "same-origin" });
+          const result = await response.json().catch(() => ({ error: "The summary couldn't be generated." }));
+          if (!response.ok || result.error) throw new Error(result.error || "The summary couldn't be generated.");
+          text.value = result.text;
+          text.disabled = false;
+          box.hidden = false;
+          say(`Summary written to fit ${result.budget} characters after the first line${withLink ? " and link" : ""}.`);
+          update();
+        } catch (error) {
+          say(error.message || "The summary couldn't be generated.", true);
+        } finally {
+          button.disabled = false;
+          button.textContent = label;
+        }
+      });
+      row.querySelector("[data-share-own-clear]")?.addEventListener("click", () => {
+        text.value = "";
+        text.disabled = true;
+        box.hidden = true;
+        say("");
+        update();
+      });
+    }
   }
 
   const status = (item, message) => {

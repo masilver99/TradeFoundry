@@ -180,6 +180,7 @@ WebApplication BuildApplication(bool firstStart)
     builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.ThreadsClient>(services =>
         new TradeFoundry.Services.Social.ThreadsClient(services.GetRequiredService<IHttpClientFactory>(), services.GetRequiredService<TimeProvider>()));
     builder.Services.AddSingleton<TradeFoundry.Services.Social.SocialShareService>();
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.SocialSummaryService>();
     builder.Services.AddSingleton<TradeFoundry.Services.Statements.StatementReconciliationService>();
     builder.Services.AddHttpClient("ChatGpt", client => client.Timeout = TimeSpan.FromMinutes(2))
         .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });

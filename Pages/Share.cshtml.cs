@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 using TradeFoundry.Core;
 using TradeFoundry.Data;
 using TradeFoundry.Services;
+using TradeFoundry.Services.Ai;
 using TradeFoundry.Services.Social;
 
 namespace TradeFoundry.Pages;
@@ -13,7 +14,7 @@ namespace TradeFoundry.Pages;
 /// <summary>Shares one completed trade, or a trading day's recap, and lists what was already shared.</summary>
 [Authorize]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ShareModel(TradeFoundryDb database, SocialShareService sharing) : PageModel
+public sealed class ShareModel(TradeFoundryDb database, SocialShareService sharing, SocialSummaryService summaries) : PageModel
 {
     [BindProperty(SupportsGet = true)] public Guid JournalId { get; set; }
     [BindProperty(SupportsGet = true)] public string? ReviewKey { get; set; }
@@ -33,6 +34,10 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
     public string? HighlightPosts { get; private set; }
 
     public bool IsDay => ReviewKey is null;
+    /// <summary>Day recaps can have their commentary written from the day's journal by the AI connection.</summary>
+    public bool CanSummarize => IsDay && summaries.Enabled;
+    /// <summary>Per-platform commentary from the composer (generated summaries), keyed by platform.</summary>
+    [BindProperty] public Dictionary<string, string>? PlatformCommentary { get; set; }
     public string BasePath => $"/journal/{JournalId:D}/share";
     public string SubjectQuery => ReviewKey is { } key ? $"reviewKey={Uri.EscapeDataString(key)}" : $"date={Date!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
 
@@ -83,6 +88,22 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
         });
     }
 
+    /// <summary>Writes a summary of the day's journal that fits one platform after the first line and link. Returns JSON for the composer.</summary>
+    public async Task<IActionResult> OnPostSummaryAsync(string platform, string? header, bool includeLink, CancellationToken cancellationToken)
+    {
+        if (database.GetJournal(JournalId) is null || !IsDay || Date is null) return NotFound();
+        try
+        {
+            var summary = await summaries.SummarizeDayAsync(JournalId, Date.Value, platform, header ?? "", includeLink, Units, cancellationToken);
+            return new JsonResult(new { text = summary.Text, length = summary.Length, budget = summary.Budget, max = summary.MaxCharacters });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or AiProviderException or HttpRequestException or OperationCanceledException)
+        {
+            var message = ex is OperationCanceledException ? "The AI request timed out. Try again." : ex.Message;
+            return new JsonResult(new { error = message }) { StatusCode = StatusCodes.Status400BadRequest };
+        }
+    }
+
     public IActionResult OnPostConfirm(Guid postId, string? url) => Act(() =>
     {
         var post = sharing.ConfirmManual(JournalId, postId, url);
@@ -112,7 +133,8 @@ public sealed class ShareModel(TradeFoundryDb database, SocialShareService shari
     private ShareRequest BuildRequest(string header, string? commentary, string? image, List<string>? platforms, List<string>? links, List<string>? threads, bool publishFirst) =>
         new(Draft!.Subject, Units ?? Draft.Units, header ?? "", commentary ?? "", image ?? "none",
             (platforms ?? []).Where(SocialPlatforms.IsValid).Select(platform => new SharePlatformChoice(platform,
-                links?.Contains(platform) == true && Draft.LinkState != ShareLinkState.NotConfigured, threads?.Contains(platform) == true)).ToArray(),
+                links?.Contains(platform) == true && Draft.LinkState != ShareLinkState.NotConfigured, threads?.Contains(platform) == true,
+                PlatformCommentary?.GetValueOrDefault(platform) is { } own && !string.IsNullOrWhiteSpace(own) ? own : null)).ToArray(),
             publishFirst, JournalFilterRequest.Resolve(HttpContext, Journal));
 
     private string Summarize(IReadOnlyList<ShareOutcome> outcomes)

@@ -15,6 +15,7 @@ using TradeFoundry.Data;
 using TradeFoundry.PublicJournal;
 using TradeFoundry.Publishing;
 using TradeFoundry.Services;
+using TradeFoundry.Services.Ai;
 using TradeFoundry.Services.Social;
 using Xunit;
 
@@ -339,6 +340,73 @@ public sealed class SocialSharingTests
     }
 
     [Fact]
+    public async Task JournalSummaryFitsThePlatformAfterTheFirstLineAndLink()
+    {
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var sharing = Sharing(data, Workflow(data));
+        var date = new DateOnly(2026, 9, 10);
+        var header = sharing.Draft(new ShareSubject(data.Journal.Id, date, null), SocialUnits.Currency).Header;
+        var provider = new ScriptedProvider();
+        var summaries = new SocialSummaryService(data.Database, new TradeReviewService(data.Database), sharing, provider, Options.Create(new AiOptions { Enabled = true }));
+
+        // No journal entry: nothing to summarize, and nothing is sent.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => summaries.SummarizeDayAsync(data.Journal.Id, date, SocialPlatforms.Bluesky, header, false, null, default));
+        Assert.Empty(provider.Requests);
+
+        data.Database.SaveDailyJournal(data.Journal.Id, date, "Waited for the open drive. Took the pullback long, then chased a breakout short and gave half back.", 0);
+        var budget = SocialSummaryService.Budget(SocialPlatforms.Bluesky, 300, header, null);
+        Assert.Equal(300 - header.Length - 2, budget);
+
+        // Too long the first time: asked again with the count; the second answer fits.
+        provider.Replies.Enqueue(new string('a', budget + 20));
+        provider.Replies.Enqueue("Patience paid on the first trade. Chasing the second cost me.");
+        var summary = await summaries.SummarizeDayAsync(data.Journal.Id, date, SocialPlatforms.Bluesky, header, false, null, default);
+        Assert.Equal("Patience paid on the first trade. Chasing the second cost me.", summary.Text);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.Contains("open drive", string.Join(" ", provider.Requests[0].Messages.SelectMany(m => m.Content).OfType<AiTextContent>().Select(c => c.Text)));
+        Assert.Contains($"at most {budget} characters", provider.Requests[0].Instructions);
+        Assert.Equal(3, provider.Requests[1].Messages.Count);
+        Assert.Single(provider.Requests[0].Messages);
+
+        // Still too long after the retry: whole sentences are kept.
+        var sentence = new string('b', budget / 2) + ".";
+        provider.Replies.Enqueue($"{sentence} {sentence} {sentence}");
+        provider.Replies.Enqueue($"{sentence} {sentence} {sentence}");
+        var fitted = await summaries.SummarizeDayAsync(data.Journal.Id, date, SocialPlatforms.Bluesky, header, false, null, default);
+        Assert.Equal(sentence, fitted.Text);
+        Assert.True(fitted.Length <= fitted.Budget);
+
+        // AI turned off: refused.
+        var off = new SocialSummaryService(data.Database, new TradeReviewService(data.Database), sharing, provider, Options.Create(new AiOptions { Enabled = false }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => off.SummarizeDayAsync(data.Journal.Id, date, SocialPlatforms.Bluesky, header, false, null, default));
+    }
+
+    [Fact]
+    public async Task PlatformCommentaryReplacesTheSharedCommentaryOnThatPlatformOnly()
+    {
+        using var data = new LocalData();
+        ImportTwoTrades(data);
+        var bluesky = new FakeClient(SocialPlatforms.Bluesky);
+        var mastodon = new FakeClient(SocialPlatforms.Mastodon);
+        var sharing = Sharing(data, Workflow(data), bluesky, mastodon);
+        await sharing.SaveAccountAsync(SocialPlatforms.Bluesky, true, "me.bsky.social", "", "app-password", false, SocialLinkPolicies.Always, default);
+        await sharing.SaveAccountAsync(SocialPlatforms.Mastodon, true, "@me", "https://mastodon.example", "token", false, SocialLinkPolicies.Always, default);
+        var day = new ShareSubject(data.Journal.Id, new DateOnly(2026, 9, 10), null);
+        var draft = sharing.Draft(day, SocialUnits.Currency);
+        var keys = draft.DayTrades.Select(t => t.ReviewKey).ToArray();
+
+        var outcomes = await sharing.ShareDayThreadAsync(new ShareRequest(day, SocialUnits.Currency, draft.Header, "Shared words.", "none",
+            [new SharePlatformChoice(SocialPlatforms.Bluesky, false, true, "Short Bluesky summary."), new SharePlatformChoice(SocialPlatforms.Mastodon, false, true)]), keys, default);
+        Assert.Equal(6, outcomes.Count);
+        Assert.Contains("Short Bluesky summary.", bluesky.Requests[0].Text);
+        Assert.DoesNotContain("Shared words.", bluesky.Requests[0].Text);
+        Assert.Contains("Shared words.", mastodon.Requests[0].Text);
+        // The trade replies keep their own text.
+        Assert.All(bluesky.Requests.Skip(1), request => Assert.DoesNotContain("Short Bluesky summary.", request.Text));
+    }
+
+    [Fact]
     public async Task FailedPostsAreKeptAndCanBeRetried()
     {
         using var data = new LocalData();
@@ -598,6 +666,25 @@ public sealed class SocialSharingTests
             }
             return Task.FromResult(new SocialPublishResult($"remote-{Requests.Count}", $"cid-{Requests.Count}", $"https://example.social/p/{Requests.Count}"));
         }
+    }
+
+    private sealed class ScriptedProvider : IAiReviewProvider
+    {
+        public Queue<string> Replies { get; } = new();
+        public List<AiRequest> Requests { get; } = [];
+        public string Id => "scripted";
+        public string DisplayName => "Scripted";
+        public AiConnectionStatus GetStatus() => new() { Connected = true, CanRun = true, Model = "m" };
+        public Task<IReadOnlyList<AiModel>> ListModelsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel("m", "M", false, ["low", "high"], "low", 1000, null)]);
+        public Task<AiResult> StreamAsync(AiRequest request, Action<string>? onDelta, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            var text = new JsonObject { ["summary"] = Replies.Dequeue() }.ToJsonString();
+            return Task.FromResult(new AiResult(text, request.Model, new AiUsage(null, null, null), TimeSpan.Zero));
+        }
+        public void SavePreferences(string? model, string? reasoningEffort, string? imageDetail) { }
+        public Task DisconnectAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed record RecordedRequest(string Path, string? Body, Dictionary<string, string> Headers);

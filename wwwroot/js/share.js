@@ -7,7 +7,7 @@
   const segmenter = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
   const graphemes = (text) => (segmenter ? [...segmenter.segment(text)].map((part) => part.segment) : [...text]);
 
-  // Mirrors SocialShareService.Count: X weighs most non-Latin characters as two and links as 23; Mastodon counts links as 23.
+  // Mirrors SocialShareService.Count: X weighs most non-Latin characters as two and links as 23; Mastodon counts links as 23; Telegram counts UTF-16 units.
   const count = (platform, text) => {
     const links = text.match(linkPattern) || [];
     const rest = text.replace(linkPattern, "");
@@ -19,6 +19,7 @@
       return graphemes(rest).reduce((sum, element) => sum + weight(element), 0) + links.length * 23;
     }
     if (platform === "mastodon") return [...rest].length + links.length * 23;
+    if (platform === "telegram") return text.length;
     return graphemes(text).length;
   };
 

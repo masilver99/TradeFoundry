@@ -7,10 +7,11 @@ public static class SocialPlatforms
     public const string Bluesky = "bluesky";
     public const string Mastodon = "mastodon";
     public const string Threads = "threads";
+    public const string Telegram = "telegram";
 
-    public static readonly IReadOnlyList<string> All = [X, Bluesky, Mastodon, Threads];
+    public static readonly IReadOnlyList<string> All = [X, Bluesky, Mastodon, Threads, Telegram];
 
-    public static bool IsValid(string? platform) => platform is X or Bluesky or Mastodon or Threads;
+    public static bool IsValid(string? platform) => platform is X or Bluesky or Mastodon or Threads or Telegram;
 
     public static string Label(string platform) => platform switch
     {
@@ -18,17 +19,22 @@ public static class SocialPlatforms
         Bluesky => "Bluesky",
         Mastodon => "Mastodon",
         Threads => "Threads",
+        Telegram => "Telegram",
         _ => platform
     };
 
     /// <summary>X is shared by hand (copy and open), so its API and per-post fees are never used.</summary>
-    public static bool SupportsApi(string platform) => platform is Bluesky or Mastodon or Threads;
+    public static bool SupportsApi(string platform) => platform is Bluesky or Mastodon or Threads or Telegram;
 
-    /// <summary>The platform's default post length. Mastodon servers can allow more; the account records the server's limit.</summary>
+    /// <summary>
+    /// The platform's default post length. Mastodon servers can allow more; the account records the server's limit.
+    /// Telegram allows 4,096 characters in a message but 1,024 in an image caption, and posts usually carry the chart.
+    /// </summary>
     public static int DefaultMaxCharacters(string platform) => platform switch
     {
         X => 280,
         Bluesky => 300,
+        Telegram => 1024,
         _ => 500
     };
 }
@@ -92,9 +98,10 @@ public static class SocialPostStatuses
 }
 
 /// <summary>A platform the trader shares to. One per platform for the whole installation.</summary>
+/// <param name="Handle">Telegram: the channel or chat the bot posts to (@channelname or a numeric chat id).</param>
 /// <param name="Server">Mastodon: the server's base URL. Bluesky: the account's service (https://bsky.social by default).</param>
-/// <param name="ProtectedCredential">Bluesky app password, Mastodon access token or Threads access token, protected with Data Protection. Never backed up.</param>
-/// <param name="RemoteUserId">The account's id on the platform, learned when the credential is checked (Bluesky DID, Threads user id).</param>
+/// <param name="ProtectedCredential">Bluesky app password, Mastodon access token, Threads access token or Telegram bot token, protected with Data Protection. Never backed up.</param>
+/// <param name="RemoteUserId">The account's id on the platform, learned when the credential is checked (Bluesky DID, Threads user id, Telegram chat id).</param>
 /// <param name="MaxCharacters">The server's post length, when it reports one (Mastodon).</param>
 public sealed record SocialAccount(
     string Platform,
@@ -114,8 +121,11 @@ public sealed record SocialAccount(
     public int EffectiveMaxCharacters => MaxCharacters is > 0 ? MaxCharacters.Value : SocialPlatforms.DefaultMaxCharacters(Platform);
     public string EffectiveLinkPolicy => SocialLinkPolicies.IsValid(LinkPolicy) ? LinkPolicy : SocialLinkPolicies.Default(Platform);
 
-    /// <summary>An unconfigured platform. Copy &amp; open needs no setup, so it starts on, except Mastodon, which needs a server.</summary>
-    public static SocialAccount Empty(string platform) => new(platform, Enabled: platform != SocialPlatforms.Mastodon, LinkPolicy: SocialLinkPolicies.Default(platform),
+    /// <summary>
+    /// An unconfigured platform. Copy &amp; open needs no setup, so it starts on, except Mastodon, which needs a server, and
+    /// Telegram, which was added later and stays out of existing share forms until it's turned on.
+    /// </summary>
+    public static SocialAccount Empty(string platform) => new(platform, Enabled: platform is not (SocialPlatforms.Mastodon or SocialPlatforms.Telegram), LinkPolicy: SocialLinkPolicies.Default(platform),
         Server: platform == SocialPlatforms.Bluesky ? "https://bsky.social" : "");
 }
 

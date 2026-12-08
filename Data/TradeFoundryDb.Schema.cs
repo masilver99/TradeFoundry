@@ -20,8 +20,9 @@ public sealed partial class TradeFoundryDb
     /// 7: custom_pages and custom_page_tiles.
     /// 8: session_plans, session_plan_history and ai_brief_feedback.
     /// 9: social_accounts and social_posts.
+    /// 10: telegram allowed as a social platform (social tables rebuilt).
     /// </remarks>
-    public const int SchemaVersion = 9;
+    public const int SchemaVersion = 10;
 
     /// <summary>Throws when the database was written by a newer TradeFoundry than this one.</summary>
     private void EnsureSchemaNotNewer(SqliteConnection connection)

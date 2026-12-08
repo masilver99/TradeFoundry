@@ -179,6 +179,9 @@ WebApplication BuildApplication(bool firstStart)
         new TradeFoundry.Services.Social.MastodonClient(services.GetRequiredService<IHttpClientFactory>()));
     builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.ThreadsClient>(services =>
         new TradeFoundry.Services.Social.ThreadsClient(services.GetRequiredService<IHttpClientFactory>(), services.GetRequiredService<TimeProvider>()));
+    // The Bot API carries the token in the URL path, so this client never logs requests.
+    builder.Services.AddHttpClient(TradeFoundry.Services.Social.TelegramClient.ClientName, client => client.Timeout = TimeSpan.FromSeconds(90)).RemoveAllLoggers();
+    builder.Services.AddSingleton<TradeFoundry.Services.Social.ISocialPlatformClient, TradeFoundry.Services.Social.TelegramClient>();
     builder.Services.AddSingleton<TradeFoundry.Services.Social.SocialShareService>();
     builder.Services.AddSingleton<TradeFoundry.Services.Social.SocialSummaryService>();
     builder.Services.AddSingleton<TradeFoundry.Services.Statements.StatementReconciliationService>();

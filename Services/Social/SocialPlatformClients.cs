@@ -50,7 +50,7 @@ internal static class SocialHttp
         catch (JsonException) { throw new SocialPlatformException($"{SocialPlatforms.Label(platform)} returned a response TradeFoundry could not read."); }
     }
 
-    /// <summary>The platform's own error message: Bluesky's "message", Mastodon's "error", Threads' "error.message".</summary>
+    /// <summary>The platform's own error message: Bluesky's "message", Mastodon's "error", Threads' "error.message", Telegram's "description".</summary>
     public static string ErrorText(string body)
     {
         try
@@ -58,7 +58,8 @@ internal static class SocialHttp
             var node = JsonNode.Parse(body);
             var text = node?["message"]?.GetValue<string>()
                 ?? (node?["error"] is JsonObject error ? error["message"]?.GetValue<string>() : node?["error"]?.GetValue<string>())
-                ?? node?["error_description"]?.GetValue<string>();
+                ?? node?["error_description"]?.GetValue<string>()
+                ?? node?["description"]?.GetValue<string>();
             if (!string.IsNullOrWhiteSpace(text)) return text.Length > 500 ? text[..500] : text;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
@@ -400,6 +401,118 @@ public sealed class ThreadsClient(IHttpClientFactory clients, TimeProvider? time
     }
 }
 
+/// <summary>
+/// Telegram through the Bot API: a bot made with @BotFather posts to a channel or group it administers. The bot token is
+/// the credential; the account's handle names the chat (@channelname or a numeric id) and the check records its numeric id.
+/// Messages are sent as plain text, so Telegram links the URLs itself and nothing needs escaping.
+/// </summary>
+public sealed class TelegramClient(IHttpClientFactory clients) : ISocialPlatformClient
+{
+    public static readonly Uri Api = new("https://api.telegram.org/");
+    /// <summary>A named client of its own, registered without request logging: the Bot API puts the token in the URL path.</summary>
+    public const string ClientName = "Telegram";
+    /// <summary>The Bot API's upload limit for photos.</summary>
+    public const int MaxImageBytes = 10_000_000;
+
+    public string Platform => SocialPlatforms.Telegram;
+
+    public async Task<SocialCredentialCheck> VerifyAsync(SocialAccount account, string credential, CancellationToken cancellationToken)
+    {
+        var target = ChatTarget(account.Handle);
+        var http = clients.CreateClient(ClientName);
+        var bot = await Call(http, credential, "getMe", new Dictionary<string, string>(), cancellationToken,
+            "Telegram rejected the bot token. Copy it again from @BotFather.");
+        var chat = await Call(http, credential, "getChat", new() { ["chat_id"] = target }, cancellationToken,
+            $"The bot can't see {target}. Add the bot to the channel or group as an administrator, then try again.");
+        var chatId = SocialHttp.Required(chat, "id", Platform);
+        var member = await Call(http, credential, "getChatMember", new() { ["chat_id"] = chatId, ["user_id"] = SocialHttp.Required(bot, "id", Platform) }, cancellationToken);
+        var status = member["status"]?.GetValue<string>();
+        if (status is "left" or "kicked")
+            throw new SocialPlatformException("The bot isn't a member of that chat. Add it, then try again.");
+        var canPostInChannel = status == "creator" || status == "administrator" && member["can_post_messages"]?.GetValue<bool>() != false;
+        if (chat["type"]?.GetValue<string>() == "channel" && !canPostInChannel)
+            throw new SocialPlatformException("The bot isn't allowed to post in that channel. Make it an administrator with permission to post messages.");
+        var username = chat["username"]?.GetValue<string>();
+        return new(username is { Length: > 0 } ? "@" + username : target, chatId, null, null);
+    }
+
+    public async Task<SocialPublishResult> PublishAsync(SocialAccount account, string credential, SocialPublishRequest request, CancellationToken cancellationToken)
+    {
+        var chatId = string.IsNullOrWhiteSpace(account.RemoteUserId) ? ChatTarget(account.Handle) : account.RemoteUserId;
+        var http = clients.CreateClient(ClientName);
+        string? reply = null;
+        if (request.Reply is { } target)
+        {
+            if (!long.TryParse(target.ParentId, NumberStyles.None, CultureInfo.InvariantCulture, out var parentId))
+                throw new SocialPlatformException("The post this replies to has no Telegram message id. Share it without adding it to the day's thread.");
+            reply = JsonSerializer.Serialize(new { message_id = parentId, allow_sending_without_reply = true });
+        }
+        JsonNode message;
+        if (request.Image is { Length: > 0 } image)
+        {
+            var (content, contentType) = SocialCardRenderer.Fit(image, request.ImageContentType ?? "image/png", MaxImageBytes);
+            using var form = new MultipartFormDataContent
+            {
+                { new StringContent(chatId), "chat_id" },
+                { new StringContent(request.Text), "caption" }
+            };
+            if (reply is not null) form.Add(new StringContent(reply), "reply_parameters");
+            var file = new ByteArrayContent(content);
+            file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            form.Add(file, "photo", contentType == "image/jpeg" ? "card.jpg" : "card.png");
+            message = await Send(http, credential, "sendPhoto", form, cancellationToken);
+        }
+        else
+        {
+            var fields = new Dictionary<string, string> { ["chat_id"] = chatId, ["text"] = request.Text };
+            if (reply is not null) fields["reply_parameters"] = reply;
+            if (string.IsNullOrEmpty(request.LinkUrl)) fields["link_preview_options"] = """{"is_disabled":true}""";
+            message = await Send(http, credential, "sendMessage", new FormUrlEncodedContent(fields), cancellationToken);
+        }
+        var id = SocialHttp.Required(message, "message_id", Platform);
+        return new(id, "", MessageUrl(message["chat"], id));
+    }
+
+    /// <summary>The public link to a message: t.me/name/id for a public chat, t.me/c/id/id for a private supergroup or channel.</summary>
+    public static string MessageUrl(JsonNode? chat, string messageId)
+    {
+        if (chat?["username"]?.GetValue<string>() is { Length: > 0 } username) return $"https://t.me/{username}/{messageId}";
+        var id = chat?["id"]?.GetValue<long>().ToString(CultureInfo.InvariantCulture) ?? "";
+        return id.StartsWith("-100", StringComparison.Ordinal) ? $"https://t.me/c/{id[4..]}/{messageId}" : "";
+    }
+
+    /// <summary>The chat as the Bot API takes it: a numeric id, or @name (also accepted as a t.me link or a bare name).</summary>
+    public static string ChatTarget(string handle)
+    {
+        var value = handle.Trim();
+        foreach (var prefix in new[] { "https://t.me/", "http://t.me/", "t.me/", "https://telegram.me/", "telegram.me/" })
+            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) value = value[prefix.Length..].Trim('/');
+        if (value.Length == 0) throw new SocialPlatformException("Enter the Telegram channel or group the bot posts to, such as @mychannel or its numeric chat id.");
+        if (long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)) return value;
+        value = value.TrimStart('@');
+        if (value.Length < 4 || !value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            throw new SocialPlatformException("That doesn't look like a Telegram channel. Use @channelname, or the numeric chat id for a private chat.");
+        return "@" + value;
+    }
+
+    private Task<JsonNode> Call(HttpClient http, string token, string method, Dictionary<string, string> fields, CancellationToken cancellationToken, string? rejected = null) =>
+        Send(http, token, method, new FormUrlEncodedContent(fields), cancellationToken, rejected);
+
+    private async Task<JsonNode> Send(HttpClient http, string token, string method, HttpContent content, CancellationToken cancellationToken, string? rejected = null)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.Any(c => char.IsWhiteSpace(c) || c == '/'))
+            throw new SocialPlatformException("That isn't a Telegram bot token. Copy it from @BotFather; it looks like 123456:ABC-DEF….");
+        // Not new Uri(Api, relative): "bot123:ABC/…" would parse as a URI with the scheme "bot123".
+        using var response = await http.PostAsync(new Uri($"{Api.AbsoluteUri}bot{token}/{method}"), content, cancellationToken);
+        if (rejected is not null && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden)
+            throw new SocialPlatformException(rejected);
+        var json = await SocialHttp.ReadJson(response, Platform, cancellationToken);
+        if (json["ok"]?.GetValue<bool>() != true || json["result"] is not { } result)
+            throw new SocialPlatformException($"Telegram rejected the request: {json["description"]?.GetValue<string>() ?? "no details"}");
+        return result;
+    }
+}
+
 /// <summary>Web addresses that open each platform's composer with the text filled in, for posting by hand.</summary>
 public static class SocialIntents
 {
@@ -416,6 +529,9 @@ public static class SocialIntents
                 return $"https://bsky.app/intent/compose?text={encoded}";
             case SocialPlatforms.Threads:
                 return $"https://www.threads.com/intent/post?text={encoded}";
+            case SocialPlatforms.Telegram:
+                // Telegram's share page puts "url" first in the message; the whole post goes there so its order is kept.
+                return $"https://t.me/share/url?url={encoded}";
             case SocialPlatforms.Mastodon:
                 if (string.IsNullOrWhiteSpace(account.Server)) return null;
                 try { return $"{SocialHttp.BaseUrl(account.Server, SocialPlatforms.Mastodon)}share?text={encoded}"; }
@@ -445,6 +561,8 @@ public static class SocialIntents
             SocialPlatforms.Bluesky => host == "bsky.app" && uri.AbsolutePath.Contains("/post/", StringComparison.Ordinal),
             SocialPlatforms.Threads => host is "threads.net" or "www.threads.net" or "threads.com" or "www.threads.com",
             SocialPlatforms.Mastodon => uri.AbsolutePath.Length > 1,
+            SocialPlatforms.Telegram => host is "t.me" or "telegram.me" && uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) is { Length: >= 2 } parts
+                && parts[^1].All(char.IsAsciiDigit),
             _ => false
         };
     }

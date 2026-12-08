@@ -107,7 +107,15 @@ public sealed class SocialShareService
         if (!string.IsNullOrWhiteSpace(credential))
         {
             if (!SocialPlatforms.SupportsApi(platform)) throw new InvalidOperationException("X is shared by copying and opening the post, so it needs no credential.");
+            if (platform == SocialPlatforms.Telegram && string.IsNullOrWhiteSpace(account.Handle))
+                throw new InvalidOperationException("Enter the Telegram channel or group the bot posts to, such as @mychannel.");
             var secret = credential.Trim();
+            account = await Apply(account, secret, await Client(platform).VerifyAsync(account, secret, cancellationToken));
+        }
+        else if (platform == SocialPlatforms.Telegram && account.HasCredential && account.Handle != current.Handle)
+        {
+            // A new channel for the saved bot: check it, so posts go to the chat id of the channel now named.
+            var secret = Unprotect(account);
             account = await Apply(account, secret, await Client(platform).VerifyAsync(account, secret, cancellationToken));
         }
         _database.SaveSocialAccount(account);
@@ -272,7 +280,7 @@ public sealed class SocialShareService
 
     /// <summary>
     /// A post's length as the platform counts it. X weighs most non-Latin characters and emoji as two and every link as
-    /// 23; Mastodon counts links as 23; Bluesky and Threads count characters as written.
+    /// 23; Mastodon counts links as 23; Telegram counts UTF-16 code units; Bluesky and Threads count characters as written.
     /// </summary>
     public static int Count(string platform, string text)
     {
@@ -282,6 +290,7 @@ public sealed class SocialShareService
         {
             SocialPlatforms.X => TextElements(withoutLinks).Sum(XWeight) + links.Count * 23,
             SocialPlatforms.Mastodon => withoutLinks.EnumerateRunes().Count() + links.Count * 23,
+            SocialPlatforms.Telegram => text.Length,
             _ => TextElements(text).Count
         };
     }

@@ -11,6 +11,7 @@
         SocialPlatforms.X => "X is shared by hand: TradeFoundry copies the chart, opens X's composer with the text filled in, and you paste the image and post. Paste the post's link back to track it. This avoids X's paid API.",
         SocialPlatforms.Bluesky => "Create an app password in Bluesky under Settings → Privacy and security → App passwords. TradeFoundry posts directly, with the chart and a clickable link.",
         SocialPlatforms.Mastodon => "In your server's Preferences → Development, create an application with the write:statuses and write:media scopes and paste its access token.",
+        SocialPlatforms.Telegram => "To post directly, create a bot with @BotFather, add it to your channel or group as an administrator that can post messages, then enter the channel and the bot token. Without a token, TradeFoundry opens Telegram's share page and you pick the chat. Posts with an image are limited to 1,024 characters.",
         _ => "Create a Meta developer app with the Threads use case, add your Threads account as a tester and accept the invite in Threads, then generate a long-lived access token with threads_basic and threads_content_publish. TradeFoundry refreshes it before its 60 days run out. Threads downloads images from a public URL, so image posts need a published public journal."
     };
 }
@@ -70,8 +71,8 @@
                         <input type="hidden" name="platform" value="@account.Platform" />
                         <label class="form-check"><input class="form-check-input" type="checkbox" name="enabled" value="true" checked="@account.Enabled" /><span class="form-check-label">Offer @label when sharing</span></label>
                         <input type="hidden" name="enabled" value="false" />
-                        <label class="form-label mb-0">@(account.Platform == SocialPlatforms.Bluesky ? "Handle" : "Handle (optional)")
-                            <input class="form-control" name="handle" value="@account.Handle" maxlength="120" placeholder="@(account.Platform switch { SocialPlatforms.Bluesky => "name.bsky.social", SocialPlatforms.Mastodon => "@name@mastodon.social", _ => "@name" })" />
+                        <label class="form-label mb-0">@(account.Platform switch { SocialPlatforms.Bluesky => "Handle", SocialPlatforms.Telegram => "Channel or group (needed to post directly)", _ => "Handle (optional)" })
+                            <input class="form-control" name="handle" value="@account.Handle" maxlength="120" placeholder="@(account.Platform switch { SocialPlatforms.Bluesky => "name.bsky.social", SocialPlatforms.Mastodon => "@name@mastodon.social", SocialPlatforms.Telegram => "@mychannel or -1001234567890", _ => "@name" })" />
                         </label>
                         @if (account.Platform is SocialPlatforms.Mastodon or SocialPlatforms.Bluesky)
                         {
@@ -81,7 +82,7 @@
                         }
                         @if (api)
                         {
-                            <label class="form-label mb-0">@(account.Platform switch { SocialPlatforms.Bluesky => "App password", SocialPlatforms.Mastodon => "Access token", _ => "Long-lived access token" })
+                            <label class="form-label mb-0">@(account.Platform switch { SocialPlatforms.Bluesky => "App password", SocialPlatforms.Mastodon => "Access token", SocialPlatforms.Telegram => "Bot token", _ => "Long-lived access token" })
                                 <input class="form-control font-monospace" type="password" name="credential" maxlength="4096" placeholder="@(account.HasCredential ? "Saved · enter a new one to replace it" : "Leave blank to share by copy & open")" />
                             </label>
                             @if (account.HasCredential)

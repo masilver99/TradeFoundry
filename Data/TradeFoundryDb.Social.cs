@@ -10,51 +10,111 @@ public sealed partial class TradeFoundryDb
     private const string SocialOptionsKey = "social.options";
     private static readonly JsonSerializerOptions SocialJson = new(JsonSerializerDefaults.Web);
 
+    private const string EmptyJson = "{}";
+    private const string SocialPlatformList = "'x','bluesky','mastodon','threads','telegram'";
+
+    private static string SocialAccountsTable(string name) => $"""
+        CREATE TABLE IF NOT EXISTS {name} (
+            platform TEXT PRIMARY KEY CHECK(platform IN ({SocialPlatformList})),
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+            handle TEXT NOT NULL DEFAULT '',
+            server TEXT NOT NULL DEFAULT '',
+            protected_credential TEXT NOT NULL DEFAULT '',
+            credential_expires_utc TEXT NULL,
+            credential_refreshed_utc TEXT NULL,
+            remote_user_id TEXT NOT NULL DEFAULT '',
+            max_characters INTEGER NULL,
+            link_policy TEXT NOT NULL DEFAULT '',
+            updated_utc TEXT NOT NULL);
+        """;
+
+    private static string SocialPostsTable(string name) => $"""
+        CREATE TABLE IF NOT EXISTS {name} (
+            id TEXT PRIMARY KEY,
+            journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE,
+            platform TEXT NOT NULL CHECK(platform IN ('',{SocialPlatformList})),
+            kind TEXT NOT NULL CHECK(kind IN ('trade','day')),
+            review_key TEXT NULL,
+            trading_date TEXT NOT NULL,
+            method TEXT NOT NULL CHECK(method IN ('api','manual','none')),
+            status TEXT NOT NULL CHECK(status IN ('pending','posting','posted','failed','skipped','removed')),
+            text TEXT NOT NULL DEFAULT '',
+            link_url TEXT NULL,
+            image_content_type TEXT NULL,
+            image BLOB NULL,
+            image_alt TEXT NOT NULL DEFAULT '',
+            units TEXT NOT NULL DEFAULT 'currency',
+            values_json TEXT NOT NULL DEFAULT '{EmptyJson}',
+            thread_root_id TEXT NULL,
+            parent_id TEXT NULL,
+            remote_id TEXT NOT NULL DEFAULT '',
+            remote_cid TEXT NOT NULL DEFAULT '',
+            remote_url TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_utc TEXT NOT NULL,
+            posted_utc TEXT NULL,
+            CHECK((kind = 'trade') = (review_key IS NOT NULL)));
+        """;
+
+    private const string SocialIndexes = """
+        CREATE INDEX IF NOT EXISTS ix_social_posts_day ON social_posts(journal_id, trading_date, created_utc);
+        CREATE INDEX IF NOT EXISTS ix_social_posts_trade ON social_posts(journal_id, review_key);
+        """;
+
     private static void InitializeSocial(SqliteConnection connection)
     {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS social_accounts (
-                platform TEXT PRIMARY KEY CHECK(platform IN ('x','bluesky','mastodon','threads')),
-                enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
-                handle TEXT NOT NULL DEFAULT '',
-                server TEXT NOT NULL DEFAULT '',
-                protected_credential TEXT NOT NULL DEFAULT '',
-                credential_expires_utc TEXT NULL,
-                credential_refreshed_utc TEXT NULL,
-                remote_user_id TEXT NOT NULL DEFAULT '',
-                max_characters INTEGER NULL,
-                link_policy TEXT NOT NULL DEFAULT '',
-                updated_utc TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS social_posts (
-                id TEXT PRIMARY KEY,
-                journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE,
-                platform TEXT NOT NULL CHECK(platform IN ('','x','bluesky','mastodon','threads')),
-                kind TEXT NOT NULL CHECK(kind IN ('trade','day')),
-                review_key TEXT NULL,
-                trading_date TEXT NOT NULL,
-                method TEXT NOT NULL CHECK(method IN ('api','manual','none')),
-                status TEXT NOT NULL CHECK(status IN ('pending','posting','posted','failed','skipped','removed')),
-                text TEXT NOT NULL DEFAULT '',
-                link_url TEXT NULL,
-                image_content_type TEXT NULL,
-                image BLOB NULL,
-                image_alt TEXT NOT NULL DEFAULT '',
-                units TEXT NOT NULL DEFAULT 'currency',
-                values_json TEXT NOT NULL DEFAULT '{}',
-                thread_root_id TEXT NULL,
-                parent_id TEXT NULL,
-                remote_id TEXT NOT NULL DEFAULT '',
-                remote_cid TEXT NOT NULL DEFAULT '',
-                remote_url TEXT NOT NULL DEFAULT '',
-                error TEXT NOT NULL DEFAULT '',
-                created_utc TEXT NOT NULL,
-                posted_utc TEXT NULL,
-                CHECK((kind = 'trade') = (review_key IS NOT NULL)));
-            CREATE INDEX IF NOT EXISTS ix_social_posts_day ON social_posts(journal_id, trading_date, created_utc);
-            CREATE INDEX IF NOT EXISTS ix_social_posts_trade ON social_posts(journal_id, review_key);
-            """;
-        command.ExecuteNonQuery();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = SocialAccountsTable("social_accounts") + SocialPostsTable("social_posts") + SocialIndexes;
+            command.ExecuteNonQuery();
+        }
+        AllowNewSocialPlatforms(connection);
+    }
+
+    /// <summary>
+    /// Social tables from before Telegram carry a platform CHECK without it. SQLite can't alter a CHECK in place, so the
+    /// tables are rebuilt with every row kept. Nothing references them, so foreign keys stay on.
+    /// </summary>
+    private static void AllowNewSocialPlatforms(SqliteConnection connection)
+    {
+        string? accounts;
+        string? posts;
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'social_accounts'";
+            accounts = query.ExecuteScalar() as string;
+            query.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'social_posts'";
+            posts = query.ExecuteScalar() as string;
+        }
+        var rebuildAccounts = accounts is not null && !accounts.Contains("'telegram'", StringComparison.Ordinal);
+        var rebuildPosts = posts is not null && !posts.Contains("'telegram'", StringComparison.Ordinal);
+        if (!rebuildAccounts && !rebuildPosts) return;
+
+        using var transaction = connection.BeginTransaction();
+        void Execute(string text)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = text;
+            command.ExecuteNonQuery();
+        }
+        if (rebuildAccounts)
+        {
+            Execute(SocialAccountsTable("social_accounts_rebuild"));
+            Execute("INSERT INTO social_accounts_rebuild SELECT platform, enabled, handle, server, protected_credential, credential_expires_utc, credential_refreshed_utc, remote_user_id, max_characters, link_policy, updated_utc FROM social_accounts");
+            Execute("DROP TABLE social_accounts");
+            Execute("ALTER TABLE social_accounts_rebuild RENAME TO social_accounts");
+        }
+        if (rebuildPosts)
+        {
+            const string columns = "id, journal_id, platform, kind, review_key, trading_date, method, status, text, link_url, image_content_type, image, image_alt, units, values_json, thread_root_id, parent_id, remote_id, remote_cid, remote_url, error, created_utc, posted_utc";
+            Execute(SocialPostsTable("social_posts_rebuild"));
+            Execute($"INSERT INTO social_posts_rebuild ({columns}) SELECT {columns} FROM social_posts");
+            Execute("DROP TABLE social_posts");
+            Execute("ALTER TABLE social_posts_rebuild RENAME TO social_posts");
+            Execute(SocialIndexes);
+        }
+        transaction.Commit();
     }
 
     public SocialOptions GetSocialOptions()

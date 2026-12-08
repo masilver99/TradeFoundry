@@ -235,6 +235,109 @@ public sealed class SocialSharingTests
         Assert.Null(SocialIntents.XStatusId("https://example.com/me/status/1"));
         Assert.True(SocialIntents.LooksLikePost(SocialAccount.Empty(SocialPlatforms.Bluesky), "https://bsky.app/profile/me.bsky.social/post/3abc"));
         Assert.False(SocialIntents.LooksLikePost(SocialAccount.Empty(SocialPlatforms.X), "https://x.com/me"));
+        Assert.Equal("https://t.me/share/url?url=Hi%20there%0A%0Ahttps%3A%2F%2Fsite%2Fx", SocialIntents.Compose(SocialAccount.Empty(SocialPlatforms.Telegram), "Hi there\n\nhttps://site/x"));
+        Assert.True(SocialIntents.LooksLikePost(SocialAccount.Empty(SocialPlatforms.Telegram), "https://t.me/mychannel/42"));
+        Assert.True(SocialIntents.LooksLikePost(SocialAccount.Empty(SocialPlatforms.Telegram), "https://t.me/c/1234567890/42"));
+        Assert.False(SocialIntents.LooksLikePost(SocialAccount.Empty(SocialPlatforms.Telegram), "https://t.me/mychannel"));
+    }
+
+    [Fact]
+    public async Task TelegramChecksTheBotAndChannelThenPostsPhotosAndReplies()
+    {
+        var canPost = true;
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/botgood:token/getMe" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"id":99,"is_bot":true,"username":"tf_bot"}}"""),
+            "/botgood:token/getChat" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"id":-1001234567890,"type":"channel","title":"My trades","username":"mytrades"}}"""),
+            "/botgood:token/getChatMember" => Json(HttpStatusCode.OK, $$$"""{"ok":true,"result":{"status":"administrator","can_post_messages":{{{(canPost ? "true" : "false")}}}}}"""),
+            "/botgood:token/sendPhoto" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"message_id":7,"chat":{"id":-1001234567890,"type":"channel","username":"mytrades"}}}"""),
+            "/botgood:token/sendMessage" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"message_id":8,"chat":{"id":-1001234567890,"type":"channel"}}}"""),
+            _ => Json(HttpStatusCode.Unauthorized, """{"ok":false,"error_code":401,"description":"Unauthorized"}""")
+        });
+        var client = new TelegramClient(new Factory(handler));
+        var account = SocialAccount.Empty(SocialPlatforms.Telegram) with { Handle = "https://t.me/mytrades" };
+
+        var check = await client.VerifyAsync(account, "good:token", default);
+        Assert.Equal("@mytrades", check.Handle);
+        Assert.Equal("-1001234567890", check.RemoteUserId);
+        Assert.Contains("chat_id=%40mytrades", handler.Requests.Single(r => r.Path.EndsWith("/getChat", StringComparison.Ordinal)).Body);
+        canPost = false;
+        await Assert.ThrowsAsync<SocialPlatformException>(() => client.VerifyAsync(account, "good:token", default));
+        var rejected = await Assert.ThrowsAsync<SocialPlatformException>(() => client.VerifyAsync(account, "bad:token", default));
+        Assert.Contains("BotFather", rejected.Message);
+        await Assert.ThrowsAsync<SocialPlatformException>(() => client.VerifyAsync(account, "has/slash", default));
+
+        account = account with { RemoteUserId = check.RemoteUserId };
+        var photo = await client.PublishAsync(account, "good:token",
+            new SocialPublishRequest("Recap\n\nhttps://site/x", "https://site/x", Png(), "image/png", "A chart", null, null, "public", Guid.NewGuid()), default);
+        Assert.Equal("7", photo.RemoteId);
+        Assert.Equal("https://t.me/mytrades/7", photo.Url);
+        var sent = handler.Requests.Single(r => r.Path.EndsWith("/sendPhoto", StringComparison.Ordinal)).Body!;
+        Assert.Contains("-1001234567890", sent);
+        Assert.Contains("Recap", sent);
+        Assert.DoesNotContain("reply_parameters", sent);
+
+        var reply = await client.PublishAsync(account, "good:token",
+            new SocialPublishRequest("Trade 1", null, null, null, "", null, new("7", "", "7", ""), "public", Guid.NewGuid()), default);
+        Assert.Equal("https://t.me/c/1234567890/8", reply.Url);
+        var text = handler.Requests.Single(r => r.Path.EndsWith("/sendMessage", StringComparison.Ordinal)).Body!;
+        Assert.Contains("reply_parameters=%7B%22message_id%22%3A7", text);
+        Assert.Contains("link_preview_options", text);
+        // The token is only ever in the path, never sent as a field.
+        Assert.All(handler.Requests, r => Assert.DoesNotContain("good:token", r.Body ?? ""));
+
+        Assert.Equal("-100123", TelegramClient.ChatTarget(" -100123 "));
+        Assert.Equal("@my_channel", TelegramClient.ChatTarget("my_channel"));
+        Assert.Throws<SocialPlatformException>(() => TelegramClient.ChatTarget("bad channel!"));
+        Assert.Equal(17, SocialShareService.Count(SocialPlatforms.Telegram, "Hi 👋 https://a.b"));
+        Assert.Equal(1024, SocialAccount.Empty(SocialPlatforms.Telegram).EffectiveMaxCharacters);
+        Assert.False(SocialAccount.Empty(SocialPlatforms.Telegram).Enabled);
+    }
+
+    [Fact]
+    public void SocialTablesFromBeforeTelegramAreRebuiltWithTheirRows()
+    {
+        using var directory = new TestDirectory();
+        var options = Options.Create(new StorageOptions { DataDirectory = directory.Path, DatabaseFileName = "journal.db" });
+        var database = new TradeFoundryDb(options);
+        database.CreateOwner("Owner", "test-hash");
+        var journal = database.CreateJournal("J", "live", "", "UTC", "USD", "flat_to_flat");
+        using (var connection = new SqliteConnection($"Data Source={System.IO.Path.Combine(directory.Path, "journal.db")};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            // The version 9 tables, with the old platform CHECKs, holding one account and one post.
+            command.CommandText = """
+                DROP TABLE social_accounts; DROP TABLE social_posts;
+                CREATE TABLE social_accounts (platform TEXT PRIMARY KEY CHECK(platform IN ('x','bluesky','mastodon','threads')), enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+                    handle TEXT NOT NULL DEFAULT '', server TEXT NOT NULL DEFAULT '', protected_credential TEXT NOT NULL DEFAULT '', credential_expires_utc TEXT NULL,
+                    credential_refreshed_utc TEXT NULL, remote_user_id TEXT NOT NULL DEFAULT '', max_characters INTEGER NULL, link_policy TEXT NOT NULL DEFAULT '', updated_utc TEXT NOT NULL);
+                CREATE TABLE social_posts (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE,
+                    platform TEXT NOT NULL CHECK(platform IN ('','x','bluesky','mastodon','threads')), kind TEXT NOT NULL CHECK(kind IN ('trade','day')), review_key TEXT NULL,
+                    trading_date TEXT NOT NULL, method TEXT NOT NULL CHECK(method IN ('api','manual','none')),
+                    status TEXT NOT NULL CHECK(status IN ('pending','posting','posted','failed','skipped','removed')), text TEXT NOT NULL DEFAULT '', link_url TEXT NULL,
+                    image_content_type TEXT NULL, image BLOB NULL, image_alt TEXT NOT NULL DEFAULT '', units TEXT NOT NULL DEFAULT 'currency', values_json TEXT NOT NULL DEFAULT '{}',
+                    thread_root_id TEXT NULL, parent_id TEXT NULL, remote_id TEXT NOT NULL DEFAULT '', remote_cid TEXT NOT NULL DEFAULT '', remote_url TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '', created_utc TEXT NOT NULL, posted_utc TEXT NULL, CHECK((kind = 'trade') = (review_key IS NOT NULL)));
+                INSERT INTO social_accounts (platform, enabled, handle, updated_utc) VALUES ('bluesky', 1, 'me.bsky.social', '2026-12-01T00:00:00+00:00');
+                PRAGMA user_version = 9;
+                """;
+            command.ExecuteNonQuery();
+            command.CommandText = "INSERT INTO social_posts (id, journal_id, platform, kind, trading_date, method, status, text, created_utc) VALUES ($id, $journal, 'x', 'day', '2026-12-01', 'manual', 'posted', 'Old post', '2026-12-01T00:00:00+00:00')";
+            command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
+            command.Parameters.AddWithValue("$journal", journal.Id.ToString());
+            command.ExecuteNonQuery();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var upgraded = new TradeFoundryDb(options);
+        Assert.Equal("me.bsky.social", upgraded.GetSocialAccount(SocialPlatforms.Bluesky).Handle);
+        Assert.Equal("Old post", Assert.Single(upgraded.GetSocialPostsForDay(journal.Id, new DateOnly(2026, 12, 1))).Text);
+        upgraded.SaveSocialAccount(SocialAccount.Empty(SocialPlatforms.Telegram) with { Enabled = true, Handle = "@mytrades" });
+        Assert.True(upgraded.GetSocialAccount(SocialPlatforms.Telegram).Enabled);
+        upgraded.AddSocialPost(new SocialPost { JournalId = journal.Id, Platform = SocialPlatforms.Telegram, Kind = SocialPostKinds.Day, TradingDate = new DateOnly(2026, 12, 1), Text = "New" });
+        Assert.Equal(2, upgraded.GetSocialPostsForDay(journal.Id, new DateOnly(2026, 12, 1)).Count);
+        SqliteConnection.ClearAllPools();
     }
 
     // ------------------------------------------------------------ records
@@ -248,7 +351,7 @@ public sealed class SocialSharingTests
             JournalId = data.Journal.Id, Platform = SocialPlatforms.Mastodon, Kind = SocialPostKinds.Day, TradingDate = new(2026, 9, 10),
             Method = SocialPostMethods.Api, Status = SocialPostStatuses.Posting, Text = "Recap", Values = new() { NetPnl = 12.5m, TradeCount = 2 }
         }, Png());
-        Assert.Equal(9, TradeFoundryDb.SchemaVersion);
+        Assert.Equal(10, TradeFoundryDb.SchemaVersion);
         Assert.NotNull(data.Database.CompleteSocialPost(data.Journal.Id, post.Id, SocialPostStatuses.Posted, "109", "", "https://mastodon.social/@me/109", postedUtc: DateTimeOffset.UtcNow));
         Assert.Null(data.Database.CompleteSocialPost(data.Journal.Id, post.Id, SocialPostStatuses.Failed, error: "late"));
         Assert.False(data.Database.DiscardSocialPost(data.Journal.Id, post.Id));

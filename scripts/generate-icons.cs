@@ -7,7 +7,11 @@
 // The mark is the public journal's favicon (a rising line on a rounded square, see
 // PublicJournal/Contracts/PublicationAssets.cs) recolored with the private app's gold accent,
 // so the public site (green) and the private app (gold) are easy to tell apart in tabs and the
-// tray. The tray's "update available" variant adds a blue dot.
+// tray. The tray also has status variants:
+//   update    - a blue dot: an update is available
+//   updating  - a blue arc spinning in the same corner (frames 0-7, cycled by the tray)
+//   starting  - the mark in muted gray: the server is not ready yet
+//   backup    - a green dot with a downward arrow: a backup is running
 
 using SkiaSharp;
 
@@ -16,57 +20,67 @@ var root = FindRepositoryRoot();
 const string Gold = "#d29922";     // --tf-gold, the private app's accent
 const string Ink = "#0d1117";      // --tf-bg
 const string Blue = "#58a6ff";     // --tf-blue
+const string Green = "#3fb950";    // --tf-green
+const string Muted = "#8b949e";    // --tf-muted
 
-var outputs = new[]
+const int SpinnerFrames = 8;
+int[] appSizes = [16, 20, 24, 32, 40, 48, 64, 256];
+// Tray-only icons never need the 256 px frame.
+int[] traySizes = [16, 20, 24, 32, 40, 48, 64];
+
+var assets = Path.Combine(root, "DesktopShell", "Assets");
+var icons = new List<(string Path, Variant Variant, int Frame, int[] Sizes)>
 {
-    (Path: Path.Combine(root, "wwwroot", "favicon.svg"), Badge: false, Kind: "svg"),
-    (Path: Path.Combine(root, "wwwroot", "favicon.ico"), Badge: false, Kind: "ico"),
-    (Path: Path.Combine(root, "DesktopShell", "Assets", "TradeFoundry-update.ico"), Badge: true, Kind: "ico"),
+    (Path.Combine(root, "wwwroot", "favicon.ico"), Variant.Normal, 0, appSizes),
+    (Path.Combine(assets, "TradeFoundry-update.ico"), Variant.Update, 0, appSizes),
+    (Path.Combine(assets, "TradeFoundry-starting.ico"), Variant.Starting, 0, traySizes),
+    (Path.Combine(assets, "TradeFoundry-backup.ico"), Variant.Backup, 0, traySizes),
 };
-
-foreach (var output in outputs)
+for (var frame = 0; frame < SpinnerFrames; frame++)
 {
-    Directory.CreateDirectory(Path.GetDirectoryName(output.Path)!);
-    if (output.Kind == "svg")
-    {
-        File.WriteAllText(output.Path, Svg(output.Badge));
-    }
-    else
-    {
-        File.WriteAllBytes(output.Path, Ico(output.Badge, [16, 20, 24, 32, 40, 48, 64, 256]));
-    }
+    icons.Add((Path.Combine(assets, $"TradeFoundry-updating-{frame}.ico"), Variant.Updating, frame, traySizes));
+}
 
-    Console.WriteLine($"wrote {Path.GetRelativePath(root, output.Path)}");
+var svgPath = Path.Combine(root, "wwwroot", "favicon.svg");
+File.WriteAllText(svgPath, Svg());
+Console.WriteLine($"wrote {Path.GetRelativePath(root, svgPath)}");
+
+foreach (var icon in icons)
+{
+    Directory.CreateDirectory(Path.GetDirectoryName(icon.Path)!);
+    File.WriteAllBytes(icon.Path, Ico(icon.Variant, icon.Frame, icon.Sizes));
+    Console.WriteLine($"wrote {Path.GetRelativePath(root, icon.Path)}");
 }
 
 // Optional: preview PNGs for review, e.g. `dotnet run scripts/generate-icons.cs -- --preview out`.
 if (args is ["--preview", var previewDirectory])
 {
     Directory.CreateDirectory(previewDirectory);
-    foreach (var badge in new[] { false, true })
+    foreach (var icon in icons)
     {
         foreach (var size in new[] { 16, 24, 32, 64, 256 })
         {
-            File.WriteAllBytes(Path.Combine(previewDirectory, $"icon{(badge ? "-update" : "")}-{size}.png"), Png(badge, size));
+            File.WriteAllBytes(Path.Combine(previewDirectory, $"{Path.GetFileNameWithoutExtension(icon.Path)}-{size}.png"), Png(icon.Variant, icon.Frame, size));
         }
     }
 }
 
-static string Svg(bool badge) =>
+static string Svg() =>
     $"""
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="{Gold}"/><polyline points="12,44 25,31 35,38 52,18" fill="none" stroke="{Ink}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>{(badge ? $"""<circle cx="50" cy="14" r="14" fill="{Ink}"/><circle cx="50" cy="14" r="10.5" fill="{Blue}"/>""" : "")}</svg>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="{Gold}"/><polyline points="12,44 25,31 35,38 52,18" fill="none" stroke="{Ink}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
 
     """;
 
 // Same geometry as the SVG, drawn natively at each size so small icons stay crisp.
-static SKBitmap Render(bool badge, int size)
+static SKBitmap Render(Variant variant, int frame, int size)
 {
     var bitmap = new SKBitmap(new SKImageInfo(size, size, SKColorType.Bgra8888, SKAlphaType.Unpremul));
     using var canvas = new SKCanvas(bitmap);
     canvas.Clear(SKColors.Transparent);
     canvas.Scale(size / 64f);
 
-    using var fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = SKColor.Parse(Gold) };
+    var tile = variant == Variant.Starting ? Muted : Gold;
+    using var fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = SKColor.Parse(tile) };
     canvas.DrawRoundRect(new SKRect(0, 0, 64, 64), 14, 14, fill);
 
     using var line = new SKPaint
@@ -85,30 +99,75 @@ static SKBitmap Render(bool badge, int size)
     path.LineTo(52, 18);
     canvas.DrawPath(path, line);
 
-    if (badge)
+    // Every badge sits on an ink disc in the top-right corner so it stands off the tile.
+    if (variant is Variant.Update or Variant.Updating or Variant.Backup)
     {
         using var ring = new SKPaint { IsAntialias = true, Color = SKColor.Parse(Ink) };
-        using var dot = new SKPaint { IsAntialias = true, Color = SKColor.Parse(Blue) };
         canvas.DrawCircle(50, 14, 14, ring);
-        canvas.DrawCircle(50, 14, 10.5f, dot);
+    }
+
+    switch (variant)
+    {
+        case Variant.Update:
+        {
+            using var dot = new SKPaint { IsAntialias = true, Color = SKColor.Parse(Blue) };
+            canvas.DrawCircle(50, 14, 10.5f, dot);
+            break;
+        }
+        case Variant.Updating:
+        {
+            // A 270-degree arc; each frame turns it a further 360/SpinnerFrames degrees clockwise.
+            using var arc = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 4.5f,
+                StrokeCap = SKStrokeCap.Round,
+                Color = SKColor.Parse(Blue)
+            };
+            canvas.DrawArc(new SKRect(50 - 8, 14 - 8, 50 + 8, 14 + 8), -90 + frame * (360f / SpinnerFrames), 270, false, arc);
+            break;
+        }
+        case Variant.Backup:
+        {
+            using var dot = new SKPaint { IsAntialias = true, Color = SKColor.Parse(Green) };
+            canvas.DrawCircle(50, 14, 10.5f, dot);
+            using var arrow = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 3,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeJoin = SKStrokeJoin.Round,
+                Color = SKColor.Parse(Ink)
+            };
+            using var glyph = new SKPath();
+            glyph.MoveTo(50, 7.5f);
+            glyph.LineTo(50, 20);
+            glyph.MoveTo(45, 15.5f);
+            glyph.LineTo(50, 20.5f);
+            glyph.LineTo(55, 15.5f);
+            canvas.DrawPath(glyph, arrow);
+            break;
+        }
     }
 
     canvas.Flush();
     return bitmap;
 }
 
-static byte[] Png(bool badge, int size)
+static byte[] Png(Variant variant, int frame, int size)
 {
-    using var bitmap = Render(badge, size);
+    using var bitmap = Render(variant, frame, size);
     using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
     return data.ToArray();
 }
 
 // ICO with 32-bit DIB frames for small sizes and a PNG frame at 256 px, which every consumer
 // (Windows shell, the resource compiler, Inno Setup, Avalonia) accepts.
-static byte[] Ico(bool badge, int[] sizes)
+static byte[] Ico(Variant variant, int frame, int[] sizes)
 {
-    var frames = sizes.Select(size => size >= 256 ? Png(badge, size) : Dib(badge, size)).ToArray();
+    var frames = sizes.Select(size => size >= 256 ? Png(variant, frame, size) : Dib(variant, frame, size)).ToArray();
     using var stream = new MemoryStream();
     using var writer = new BinaryWriter(stream);
     writer.Write((ushort)0);
@@ -129,17 +188,17 @@ static byte[] Ico(bool badge, int[] sizes)
         offset += frames[i].Length;
     }
 
-    foreach (var frame in frames)
+    foreach (var image in frames)
     {
-        writer.Write(frame);
+        writer.Write(image);
     }
 
     return stream.ToArray();
 }
 
-static byte[] Dib(bool badge, int size)
+static byte[] Dib(Variant variant, int frame, int size)
 {
-    using var bitmap = Render(badge, size);
+    using var bitmap = Render(variant, frame, size);
     var maskStride = ((size + 31) / 32) * 4;
     using var stream = new MemoryStream();
     using var writer = new BinaryWriter(stream);
@@ -185,4 +244,13 @@ static string FindRepositoryRoot()
     }
 
     throw new InvalidOperationException("Run this from inside the TradeFoundry repository.");
+}
+
+enum Variant
+{
+    Normal,
+    Update,
+    Updating,
+    Starting,
+    Backup
 }

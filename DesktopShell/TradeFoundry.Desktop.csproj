@@ -32,7 +32,8 @@
     <Compile Include="..\Core\DesktopUpdates.cs" Link="Core\DesktopUpdates.cs" />
     <!-- Icons come from scripts/generate-icons.cs (gold = private app; green = public journal). -->
     <EmbeddedResource Include="..\wwwroot\favicon.ico" Link="Assets\TradeFoundry.ico" LogicalName="TradeFoundry.ico" />
-    <EmbeddedResource Include="Assets\TradeFoundry-update.ico" LogicalName="TradeFoundry-update.ico" />
+    <!-- Tray status variants: update available, updating (spinner frames), starting, backup. -->
+    <EmbeddedResource Include="Assets\*.ico" LogicalName="%(Filename)%(Extension)" />
     <!--
       Also shipped as a loose file: the installer uses it for shortcuts and Add/Remove Programs,
       because builds on Linux cannot embed the icon into the .exe (NETSDK1074).

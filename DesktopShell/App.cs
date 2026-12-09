@@ -31,6 +31,11 @@ internal sealed class App : Application
     private string? _updateStatus;
     private WindowIcon? _normalIcon;
     private WindowIcon? _updateIcon;
+    private WindowIcon? _startingIcon;
+    private WindowIcon? _backupIcon;
+    private WindowIcon[] _updatingIcons = [];
+    private DispatcherTimer? _spinnerTimer;
+    private int _spinnerFrame;
     private bool _openBrowserWhenReady;
     private bool _quitting;
     private NativeMenuItem? _backupItem;
@@ -38,6 +43,8 @@ internal sealed class App : Application
     private DispatcherTimer? _backupTimer;
     private string? _backupState;
     private static readonly TimeSpan BackupCheckInterval = TimeSpan.FromSeconds(30);
+    private const int SpinnerFrameCount = 8;
+    private static readonly TimeSpan SpinnerFrameInterval = TimeSpan.FromMilliseconds(100);
 
     private enum UpdatePhase
     {
@@ -73,6 +80,7 @@ internal sealed class App : Application
             {
                 _updateTimer?.Stop();
                 _backupTimer?.Stop();
+                _spinnerTimer?.Stop();
                 _server.Dispose();
                 _updater.Dispose();
             };
@@ -151,6 +159,15 @@ internal sealed class App : Application
         _trayIcon.Clicked += (_, _) => OpenJournal();
 
         _updateIcon = LoadIcon("TradeFoundry-update.ico");
+        _startingIcon = LoadIcon("TradeFoundry-starting.ico");
+        _backupIcon = LoadIcon("TradeFoundry-backup.ico");
+        _updatingIcons = Enumerable.Range(0, SpinnerFrameCount).Select(frame => LoadIcon($"TradeFoundry-updating-{frame}.ico")).ToArray();
+        _spinnerTimer = new DispatcherTimer { Interval = SpinnerFrameInterval };
+        _spinnerTimer.Tick += (_, _) =>
+        {
+            _spinnerFrame = (_spinnerFrame + 1) % _updatingIcons.Length;
+            RefreshTrayIcon();
+        };
         TrayIcon.SetIcons(this, [_trayIcon]);
         _backupTimer = new DispatcherTimer { Interval = BackupCheckInterval };
         _backupTimer.Tick += (_, _) => _ = RefreshBackupStateAsync();
@@ -195,6 +212,7 @@ internal sealed class App : Application
         // Only a server this helper started can take commands; one started elsewhere shows status only.
         _backupItem.IsEnabled = !running && !_quitting && _server.State == ServerState.Running && _backupState is not null;
         _backupStatusItem.IsVisible = _backupState == "attention";
+        RefreshTrayIcon();
         RefreshToolTip();
     }
 
@@ -219,6 +237,7 @@ internal sealed class App : Application
         _statusItem.Header = status;
         _toggleServerItem.Header = toggle;
         _toggleServerItem.IsEnabled = canToggle && !_quitting;
+        RefreshTrayIcon();
         RefreshToolTip(status);
         _ = RefreshBackupStateAsync();
 
@@ -396,11 +415,6 @@ internal sealed class App : Application
     /// <summary>Reflects the pending update in the tray icon, tooltip, menu, and the app.</summary>
     private void ApplyUpdateState()
     {
-        if (_trayIcon is not null)
-        {
-            _trayIcon.Icon = _availableUpdate is null ? _normalIcon : _updateIcon;
-        }
-
         _server?.SetAvailableUpdate(_availableUpdate?.Version);
         RefreshUpdateItem();
         RefreshToolTip();
@@ -424,7 +438,45 @@ internal sealed class App : Application
                 : $"Check for updates (version {_updater.CurrentVersion})"
         };
         _updateItem.IsEnabled = _updatePhase == UpdatePhase.Idle && !_quitting;
+        RefreshTrayIcon();
         RefreshToolTip();
+    }
+
+    /// <summary>
+    /// Picks the tray icon for the most important activity: an update being downloaded or
+    /// installed (an animated spinner), then the server starting, then a backup running,
+    /// then an available update.
+    /// </summary>
+    private void RefreshTrayIcon()
+    {
+        if (_trayIcon is null)
+        {
+            return;
+        }
+
+        var updating = _updatePhase is UpdatePhase.Downloading or UpdatePhase.Installing && _updatingIcons.Length > 0;
+        if (updating)
+        {
+            if (_spinnerTimer is { IsEnabled: false })
+            {
+                _spinnerFrame = 0;
+                _spinnerTimer.Start();
+            }
+        }
+        else
+        {
+            _spinnerTimer?.Stop();
+        }
+
+        var icon = updating ? _updatingIcons[_spinnerFrame]
+            : _server?.State == ServerState.Starting ? _startingIcon
+            : _backupState == "running" ? _backupIcon
+            : _availableUpdate is not null ? _updateIcon
+            : _normalIcon;
+        if (!ReferenceEquals(_trayIcon.Icon, icon))
+        {
+            _trayIcon.Icon = icon;
+        }
     }
 
     private void OpenJournal()

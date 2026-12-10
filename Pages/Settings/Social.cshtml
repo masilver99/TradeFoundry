@@ -42,15 +42,15 @@
                     <div><div class="tf-kicker">@(api ? "DIRECT POSTING OR COPY & OPEN" : "COPY & OPEN")</div><h3 class="tf-card-title">@label</h3></div>
                     @if (!account.Enabled)
                     {
-                        <span class="badge bg-secondary-lt">Off</span>
+                        <span class="badge ms-auto flex-shrink-0 bg-secondary-lt">Off</span>
                     }
                     else if (account.UsesApi)
                     {
-                        <span class="badge bg-green-lt">Posts directly</span>
+                        <span class="badge ms-auto flex-shrink-0 bg-green-lt">Posts directly</span>
                     }
                     else
                     {
-                        <span class="badge bg-blue-lt">Copy &amp; open</span>
+                        <span class="badge ms-auto flex-shrink-0 bg-blue-lt">Copy &amp; open</span>
                     }
                 </div>
                 <div class="card-body">

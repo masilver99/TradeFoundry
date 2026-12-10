@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -16,6 +17,10 @@ namespace TradeFoundry.Data;
 public sealed partial class TradeFoundryDb
 {
     private const string DerivedFillSource = "Derived fills";
+    private const string CompressedPayloadPrefix = "gz1:";
+    private const string BarRawPayloadsRemovedMarker = "raw_bar_payloads_removed_v1";
+    private const string RawPayloadsCompressedMarker = "raw_payloads_compressed_v1";
+    private const string SierraPriceRepairMarker = "sierra_price_repair_completed_v1";
     private const string JournalColumns = "id, name, execution_context, labels, description_lexical_state_json, timezone, currency, grouping_policy, starting_equity, import_watch_directory, created_utc, import_watch_file, import_watch_file_enabled";
     private const string ImportColumns = "id, journal_id, file_name, source_application, source_type, imported_utc, total_rows, new_rows, duplicate_rows, status, message";
     private const string EffectiveExchangeFeesSql = "COALESCE(r.exchange_fees, t.exchange_fees)";
@@ -142,6 +147,7 @@ public sealed partial class TradeFoundryDb
             "CREATE TABLE IF NOT EXISTS order_events (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id), import_batch_id TEXT NOT NULL REFERENCES import_batches(id), source_type TEXT NOT NULL, source_key TEXT NOT NULL, order_action_source TEXT NOT NULL DEFAULT '', event_utc TEXT NOT NULL, transaction_utc TEXT NULL, source_time_text TEXT NOT NULL DEFAULT '', symbol TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', internal_order_id TEXT NOT NULL DEFAULT '', service_order_id TEXT NOT NULL DEFAULT '', parent_order_id TEXT NOT NULL DEFAULT '', exchange_order_id TEXT NOT NULL DEFAULT '', fill_execution_id TEXT NOT NULL DEFAULT '', order_type TEXT NOT NULL DEFAULT '', order_status TEXT NOT NULL DEFAULT '', side TEXT NOT NULL DEFAULT '', open_close TEXT NOT NULL DEFAULT '', price TEXT NULL, price2 TEXT NULL, quantity INTEGER NULL, filled_quantity INTEGER NULL, fill_price TEXT NULL, position_quantity INTEGER NULL, note TEXT NOT NULL DEFAULT '', client_order_id TEXT NOT NULL DEFAULT '', time_in_force TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '', is_automated INTEGER NULL, fees TEXT NOT NULL DEFAULT '0', row_number INTEGER NOT NULL, instrument TEXT NOT NULL DEFAULT '', UNIQUE(journal_id, source_type, source_key))",
             "CREATE INDEX IF NOT EXISTS ix_order_events_journal_order_time ON order_events(journal_id, account, symbol, internal_order_id, event_utc, row_number)",
             "CREATE INDEX IF NOT EXISTS ix_order_events_journal_parent ON order_events(journal_id, parent_order_id, event_utc)",
+            "CREATE INDEX IF NOT EXISTS ix_order_events_journal_lifecycle ON order_events(journal_id, account, symbol, internal_order_id, event_utc, row_number, source_key, order_status, order_action_source)",
             "CREATE TABLE IF NOT EXISTS account_balance_events (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id), import_batch_id TEXT NOT NULL REFERENCES import_batches(id), source_type TEXT NOT NULL, source_key TEXT NOT NULL, event_utc TEXT NOT NULL, transaction_utc TEXT NULL, source_time_text TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', balance TEXT NULL, note TEXT NOT NULL DEFAULT '', row_number INTEGER NOT NULL, UNIQUE(journal_id, source_type, source_key))",
             "CREATE INDEX IF NOT EXISTS ix_account_balance_events_journal_time ON account_balance_events(journal_id, account, event_utc, row_number)",
             "CREATE TABLE IF NOT EXISTS account_transactions (id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE, transaction_type TEXT NOT NULL CHECK(transaction_type IN ('deposit', 'withdrawal', 'correction')), effective_utc TEXT NOT NULL, amount TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL, deleted_utc TEXT NULL)",
@@ -291,9 +297,12 @@ public sealed partial class TradeFoundryDb
         SeedInstrumentConfiguration(connection);
         }
 
+        RemoveBarRawRecords();
+        CompressRawPayloads();
+
         // Older Sierra imports may have persisted fixed-point prices before
         // the importer could identify the display price in OrderActionSource.
-        // Repair normalized values from immutable raw_records at startup, then
+        // Repair normalized values from immutable raw_records once, then
         // rebuild the derived trades that depend on them.
         RepairSierraPriceScales();
 
@@ -302,6 +311,8 @@ public sealed partial class TradeFoundryDb
         {
             StampSchemaVersion(connection);
         }
+
+        VacuumIfNeeded();
     }
 
     private static void SeedInstrumentConfiguration(SqliteConnection connection)
@@ -347,18 +358,127 @@ public sealed partial class TradeFoundryDb
         transaction.Commit();
     }
 
+    private static bool HasAppSetting(SqliteConnection connection, SqliteTransaction? transaction, string key)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT 1 FROM app_settings WHERE settings_key = $key";
+        command.Parameters.AddWithValue("$key", key);
+        return command.ExecuteScalar() is not null;
+    }
+
+    private static void SetAppSetting(SqliteConnection connection, SqliteTransaction? transaction, string key, string value)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "INSERT OR REPLACE INTO app_settings (settings_key, settings_value) VALUES ($key, $value)";
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$value", value);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Bar payloads duplicated the normalized bars table, so new bar imports keep no raw rows; drop the stored copies once.</summary>
+    private void RemoveBarRawRecords()
+    {
+        using var connection = OpenConnection();
+        if (HasAppSetting(connection, null, BarRawPayloadsRemovedMarker)) return;
+        using (var transaction = connection.BeginTransaction())
+        {
+            using var delete = connection.CreateCommand();
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM raw_records WHERE source_type IN ($sierra, $legacy)";
+            delete.Parameters.AddWithValue("$sierra", TradeFoundryConstants.SierraOhlcBars);
+            delete.Parameters.AddWithValue("$legacy", TradeFoundryConstants.OhlcvBars);
+            delete.ExecuteNonQuery();
+            transaction.Commit();
+        }
+        SetAppSetting(connection, null, BarRawPayloadsRemovedMarker, "1");
+    }
+
+    /// <summary>Compresses stored raw payloads once; new payloads are compressed on insert. Plain legacy values still decode as themselves.</summary>
+    private void CompressRawPayloads()
+    {
+        using var connection = OpenConnection();
+        if (HasAppSetting(connection, null, RawPayloadsCompressedMarker)) return;
+        var pending = new List<(string Id, string Payload)>();
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "SELECT id, payload_json FROM raw_records WHERE payload_json <> '' AND payload_json NOT LIKE 'gz1:%'";
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) pending.Add((reader.GetString(0), EncodeRawPayload(reader.GetString(1))));
+        }
+        using (var transaction = connection.BeginTransaction())
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = "UPDATE raw_records SET payload_json = $payload WHERE id = $id";
+            var payloadParameter = update.Parameters.Add("$payload", SqliteType.Text);
+            var idParameter = update.Parameters.Add("$id", SqliteType.Text);
+            foreach (var (id, payload) in pending)
+            {
+                payloadParameter.Value = payload;
+                idParameter.Value = id;
+                update.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
+        SetAppSetting(connection, null, RawPayloadsCompressedMarker, "1");
+    }
+
+    private static string EncodeRawPayload(string payload)
+    {
+        if (string.IsNullOrEmpty(payload) || payload.StartsWith(CompressedPayloadPrefix, StringComparison.Ordinal)) return payload;
+        using var output = new MemoryStream();
+        using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            gzip.Write(Encoding.UTF8.GetBytes(payload));
+        return CompressedPayloadPrefix + Convert.ToBase64String(output.ToArray());
+    }
+
+    private static string DecodeRawPayload(string stored)
+    {
+        if (!stored.StartsWith(CompressedPayloadPrefix, StringComparison.Ordinal)) return stored;
+        using var input = new MemoryStream(Convert.FromBase64String(stored[CompressedPayloadPrefix.Length..]));
+        using var gzip = new GZipStream(input, CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>Reclaims freed pages after large deletes; skipped while waste is immaterial so ordinary starts stay fast.</summary>
+    private void VacuumIfNeeded()
+    {
+        using var connection = OpenConnection();
+        long pageCount;
+        long freelistCount;
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "PRAGMA page_count";
+            pageCount = Convert.ToInt64(query.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "PRAGMA freelist_count";
+            freelistCount = Convert.ToInt64(query.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+        if (pageCount == 0 || freelistCount < 256 || freelistCount * 10 < pageCount) return;
+        using var vacuum = connection.CreateCommand();
+        vacuum.CommandText = "VACUUM";
+        vacuum.ExecuteNonQuery();
+    }
+
     private void RepairSierraPriceScales()
     {
         var repairs = new List<SierraPriceRepair>();
         using (var connection = OpenConnection())
         {
+            // The importer has normalized new fills for a long time, so this scan runs only until it has stamped itself done.
+            if (HasAppSetting(connection, null, SierraPriceRepairMarker)) return;
             using var query = connection.CreateCommand();
             query.CommandText = "SELECT f.id, f.journal_id, f.price, f.high, f.low, f.symbol, r.payload_json FROM fills f JOIN raw_records r ON r.journal_id = f.journal_id AND r.source_type = f.source_type AND r.source_key = f.source_key WHERE f.source_type = $source";
             query.Parameters.AddWithValue("$source", TradeFoundryConstants.SierraFills);
             using var reader = query.ExecuteReader();
             while (reader.Read())
             {
-                if (!TryParseJson(reader.GetString(6), out var payload) ||
+                if (!TryParseJson(DecodeRawPayload(reader.GetString(6)), out var payload) ||
                     !TryJsonDecimal(payload, out var rawPrice, "fillprice", "price"))
                     continue;
 
@@ -406,6 +526,9 @@ public sealed partial class TradeFoundryDb
 
         foreach (var journalId in repairs.Select(x => x.JournalId).Distinct())
             RebuildFlatTrades(journalId, GetJournal(journalId)?.GroupingPolicy ?? "flat_to_flat");
+
+        using (var connection = OpenConnection())
+            SetAppSetting(connection, null, SierraPriceRepairMarker, "1");
     }
 
     private static bool TryParseJson(string text, out JsonElement payload)
@@ -1218,8 +1341,18 @@ public sealed partial class TradeFoundryDb
 
     public JournalOverview GetOverview(Guid journalId) => GetOverview(journalId, null);
 
-    /// <summary>Overview metrics for the trades inside <paramref name="filter"/>; a null or inactive filter covers the whole journal.</summary>
-    public JournalOverview GetOverview(Guid journalId, JournalFilter? filter, bool fullHistory = false)
+    /// <summary>Starting equity alone, for pages that have already loaded the trades and need nothing else from the overview.</summary>
+    public decimal? GetStartingEquity(Guid journalId)
+    {
+        var journal = GetJournal(journalId) ?? throw new InvalidOperationException("Journal was not found.");
+        if (journal.StartingEquity.HasValue) return journal.StartingEquity;
+        using var connection = OpenConnection();
+        return ReadFirstAccountBalance(connection, journalId);
+    }
+
+    /// <summary>Overview metrics for the trades inside <paramref name="filter"/>; a null or inactive filter covers the whole journal.
+    /// With <paramref name="includeDetailQueries"/> false only the aggregates and daily P&amp;L are read, for callers that need just the daily history.</summary>
+    public JournalOverview GetOverview(Guid journalId, JournalFilter? filter, bool fullHistory = false, bool includeDetailQueries = true)
     {
         var journal = GetJournal(journalId) ?? throw new InvalidOperationException("Journal was not found.");
         var scope = filter is { IsActive: true } ? filter.Scope(journal.TimeZone) : null;
@@ -1274,6 +1407,7 @@ public sealed partial class TradeFoundryDb
         }
 
         var recentTrades = new List<Trade>();
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"SELECT {TradeColumns} FROM {TradeFrom} WHERE t.journal_id = $journal{scopeSql} ORDER BY COALESCE(t.exit_utc, t.entry_utc) DESC, t.sequence DESC LIMIT 8";
@@ -1284,6 +1418,7 @@ public sealed partial class TradeFoundryDb
         }
 
         var recentImports = new List<ImportBatch>();
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"SELECT {ImportColumns} FROM import_batches WHERE journal_id = $journal ORDER BY imported_utc DESC LIMIT 8";
@@ -1293,6 +1428,7 @@ public sealed partial class TradeFoundryDb
         }
 
         var tradingDays = new HashSet<DateOnly>();
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"SELECT DISTINCT t.entry_utc FROM trades t WHERE t.journal_id = $journal{scopeSql}";
@@ -1307,6 +1443,7 @@ public sealed partial class TradeFoundryDb
         }
 
         var symbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"SELECT DISTINCT t.symbol FROM {TradeFrom} WHERE t.journal_id = $journal{scopeSql}";
@@ -1315,7 +1452,7 @@ public sealed partial class TradeFoundryDb
             using var reader = command.ExecuteReader();
             while (reader.Read()) symbols.Add(reader.GetString(0));
         }
-        if (scope is null) foreach (var symbol in GetFillSymbols(connection, journalId)) symbols.Add(symbol);
+        if (includeDetailQueries && scope is null) foreach (var symbol in GetFillSymbols(connection, journalId)) symbols.Add(symbol);
 
         var dailyPnl = new List<DailyPnl>();
         using (var command = connection.CreateCommand())
@@ -1329,6 +1466,7 @@ public sealed partial class TradeFoundryDb
         dailyPnl.Reverse();
 
         var equity = new List<EquityPoint>();
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"WITH running AS (SELECT t.id, t.exit_utc, t.sequence, {EffectiveNetPnlSql} AS trade_pnl, SUM({EffectiveNetPnlSql}) OVER (ORDER BY t.exit_utc, t.sequence, t.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_pnl FROM {TradeFrom} WHERE t.journal_id = $journal{scopeSql} AND t.exit_utc IS NOT NULL) SELECT exit_utc, cumulative_pnl, cumulative_pnl - trade_pnl FROM running ORDER BY exit_utc DESC, sequence DESC, id DESC{(fullHistory ? string.Empty : " LIMIT 180")}";
@@ -1340,6 +1478,7 @@ public sealed partial class TradeFoundryDb
         equity.Reverse();
 
         EquityPoint? peakProfit = null;
+        if (includeDetailQueries)
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $"WITH running AS (SELECT t.id, COALESCE(t.exit_utc, t.entry_utc) AS occurred_utc, t.sequence, SUM({EffectiveNetPnlSql}) OVER (ORDER BY COALESCE(t.exit_utc, t.entry_utc), t.sequence, t.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_pnl FROM {TradeFrom} WHERE t.journal_id = $journal{scopeSql}) SELECT occurred_utc, cumulative_pnl FROM running ORDER BY cumulative_pnl DESC, occurred_utc DESC, sequence DESC, id DESC LIMIT 1";
@@ -1927,7 +2066,7 @@ public sealed partial class TradeFoundryDb
     {
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT account, symbol, internal_order_id, source_key, event_utc, row_number, order_status, order_action_source FROM order_events WHERE journal_id = $journal";
+        command.CommandText = "SELECT account, symbol, internal_order_id, source_key, event_utc, row_number, order_status, order_action_source FROM order_events WHERE journal_id = $journal ORDER BY account, symbol, internal_order_id, event_utc, row_number";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         using var reader = command.ExecuteReader();
         var events = new List<OrderLifecycleEvent>();
@@ -2992,31 +3131,42 @@ public sealed partial class TradeFoundryDb
 
             foreach (var record in parsed.Records)
             {
-                using var raw = connection.CreateCommand();
-                raw.Transaction = transaction;
-                raw.CommandText = "INSERT OR IGNORE INTO raw_records (id, journal_id, import_batch_id, source_type, source_key, row_number, payload_json, status) VALUES ($id, $journal, $batch, $source, $key, $row, $payload, 'new')";
-                raw.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("D"));
-                raw.Parameters.AddWithValue("$journal", journalId.ToString("D"));
-                raw.Parameters.AddWithValue("$batch", batchId.ToString("D"));
-                raw.Parameters.AddWithValue("$source", record.SourceType);
-                raw.Parameters.AddWithValue("$key", record.SourceKey);
-                raw.Parameters.AddWithValue("$row", record.RowNumber);
-                raw.Parameters.AddWithValue("$payload", record.PayloadJson);
-                if (raw.ExecuteNonQuery() == 0)
+                // Bar records keep no raw payload: the normalized bar row is the evidence, and
+                // InsertBar deduplicates on the shared bar itself.
+                var barOnly = record.Bar is not null && record.Fill is null && record.OrderEvent is null && record.AccountBalance is null && record.Benchmark is null && record.Trade is null;
+                if (!barOnly)
                 {
-                    duplicateRows++;
-                    continue;
+                    using var raw = connection.CreateCommand();
+                    raw.Transaction = transaction;
+                    raw.CommandText = "INSERT OR IGNORE INTO raw_records (id, journal_id, import_batch_id, source_type, source_key, row_number, payload_json, status) VALUES ($id, $journal, $batch, $source, $key, $row, $payload, 'new')";
+                    raw.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("D"));
+                    raw.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+                    raw.Parameters.AddWithValue("$batch", batchId.ToString("D"));
+                    raw.Parameters.AddWithValue("$source", record.SourceType);
+                    raw.Parameters.AddWithValue("$key", record.SourceKey);
+                    raw.Parameters.AddWithValue("$row", record.RowNumber);
+                    raw.Parameters.AddWithValue("$payload", EncodeRawPayload(record.PayloadJson));
+                    if (raw.ExecuteNonQuery() == 0)
+                    {
+                        duplicateRows++;
+                        continue;
+                    }
+
+                    newRows++;
+                    if (record.Fill is not null && InsertFill(connection, transaction, journalId, batchId, record.Fill)) insertedFills++;
+                    if (record.OrderEvent is not null && InsertOrderEvent(connection, transaction, journalId, batchId, record.OrderEvent)) insertedOrderEvents++;
+                    if (record.AccountBalance is not null) InsertAccountBalanceEvent(connection, transaction, journalId, batchId, record.AccountBalance);
+                    if (record.Benchmark is not null) InsertBenchmarkPoint(connection, transaction, journalId, batchId, record.Benchmark);
+                    // The typed trade shares the raw row's identity, so it is written only with a new
+                    // raw row and the pair counts once.
+                    if (record.Trade is not null) InsertDirectTrade(connection, transaction, journalId, batchId, record.Trade, directTradeGrouping);
                 }
 
-                newRows++;
-                if (record.Fill is not null && InsertFill(connection, transaction, journalId, batchId, record.Fill)) insertedFills++;
-                if (record.OrderEvent is not null && InsertOrderEvent(connection, transaction, journalId, batchId, record.OrderEvent)) insertedOrderEvents++;
-                if (record.AccountBalance is not null) InsertAccountBalanceEvent(connection, transaction, journalId, batchId, record.AccountBalance);
-                if (record.Benchmark is not null) InsertBenchmarkPoint(connection, transaction, journalId, batchId, record.Benchmark);
-                if (record.Bar is not null) InsertBar(connection, transaction, journalId, batchId, record.Bar);
-                // The typed trade shares the raw row's identity, so it is written only with a new
-                // raw row and the pair counts once.
-                if (record.Trade is not null) InsertDirectTrade(connection, transaction, journalId, batchId, record.Trade, directTradeGrouping);
+                if (record.Bar is not null)
+                {
+                    if (InsertBar(connection, transaction, journalId, batchId, record.Bar)) newRows++;
+                    else duplicateRows++;
+                }
             }
 
             foreach (var trade in parsed.Trades)
@@ -3092,18 +3242,6 @@ public sealed partial class TradeFoundryDb
                 batch.ExecuteNonQuery();
             }
 
-            using var raw = connection.CreateCommand();
-            raw.Transaction = transaction;
-            raw.CommandText = "INSERT OR IGNORE INTO raw_records (id, journal_id, import_batch_id, source_type, source_key, row_number, payload_json, status) VALUES ($id, $journal, $batch, $source, $key, $row, $payload, 'new')";
-            raw.Parameters.Add("$id", SqliteType.Text);
-            raw.Parameters.Add("$journal", SqliteType.Text);
-            raw.Parameters.Add("$batch", SqliteType.Text);
-            raw.Parameters.Add("$source", SqliteType.Text);
-            raw.Parameters.Add("$key", SqliteType.Text);
-            raw.Parameters.Add("$row", SqliteType.Integer);
-            raw.Parameters.Add("$payload", SqliteType.Text);
-            raw.Prepare();
-
             using var findSeries = connection.CreateCommand();
             findSeries.Transaction = transaction;
             findSeries.CommandText = "SELECT id FROM bar_series WHERE symbol = $symbol AND interval = $interval ORDER BY created_utc, id LIMIT 1";
@@ -3164,23 +3302,12 @@ public sealed partial class TradeFoundryDb
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 totalRows++;
-                raw.Parameters["$id"].Value = Guid.NewGuid().ToString("D");
-                raw.Parameters["$journal"].Value = journalId.ToString("D");
-                raw.Parameters["$batch"].Value = batchId.ToString("D");
-                raw.Parameters["$source"].Value = record.SourceType;
-                raw.Parameters["$key"].Value = record.SourceKey;
-                raw.Parameters["$row"].Value = record.RowNumber;
-                raw.Parameters["$payload"].Value = record.PayloadJson;
-                if (raw.ExecuteNonQuery() == 0)
+                var bar = record.Bar;
+                if (bar is null)
                 {
-                    duplicateRows++;
+                    newRows++;
                     continue;
                 }
-
-                newRows++;
-                var bar = record.Bar;
-                if (bar is null) continue;
-                AddMarketFeatureDirtyRange(dirtyBySymbol, bar);
 
                 var seriesKey = $"{bar.Symbol}\u001f{bar.Interval}";
                 if (!seriesIds.TryGetValue(seriesKey, out var seriesId))
@@ -3224,8 +3351,15 @@ public sealed partial class TradeFoundryDb
                     findExistingBar.Parameters["$series"].Value = seriesId;
                     findExistingBar.Parameters["$event"].Value = eventText;
                     barId = findExistingBar.ExecuteScalar() as string ?? throw new InvalidOperationException("The existing bar could not be resolved after deduplication.");
+                    if (JournalHasBarImport(connection, transaction, journalId, barId))
+                    {
+                        duplicateRows++;
+                        continue;
+                    }
                 }
 
+                newRows++;
+                AddMarketFeatureDirtyRange(dirtyBySymbol, bar);
                 linkBarImport.Parameters["$batch"].Value = batchId.ToString("D");
                 linkBarImport.Parameters["$bar"].Value = barId;
                 linkBarImport.ExecuteNonQuery();
@@ -3738,7 +3872,19 @@ public sealed partial class TradeFoundryDb
         return command.ExecuteNonQuery() > 0;
     }
 
-    private static void InsertBar(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, Guid batchId, BarDraft bar)
+    /// <summary>Whether an earlier batch of this journal already supplied this bar, which is how bar duplicates are counted.</summary>
+    private static bool JournalHasBarImport(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, string barId)
+    {
+        using var seen = connection.CreateCommand();
+        seen.Transaction = transaction;
+        seen.CommandText = "SELECT EXISTS(SELECT 1 FROM bar_imports bi JOIN import_batches b ON b.id = bi.import_batch_id WHERE bi.bar_id = $bar AND b.journal_id = $journal)";
+        seen.Parameters.AddWithValue("$bar", barId);
+        seen.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        return Convert.ToInt64(seen.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
+    }
+
+    /// <summary>Inserts or links one bar; returns false when this journal already supplied it.</summary>
+    private static bool InsertBar(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, Guid batchId, BarDraft bar)
     {
         var seriesKey = $"{bar.Symbol}\u001f{bar.Interval}";
         var seriesId = string.Empty;
@@ -3775,6 +3921,7 @@ public sealed partial class TradeFoundryDb
         }
         var eventText = bar.EventUtc.ToString("O", CultureInfo.InvariantCulture);
         var barId = Guid.NewGuid().ToString("D");
+        var insertedBar = false;
         using (var insert = connection.CreateCommand())
         {
             insert.Transaction = transaction;
@@ -3791,7 +3938,8 @@ public sealed partial class TradeFoundryDb
             AddNullable(insert, "$numberOfTrades", bar.NumberOfTrades);
             AddNullable(insert, "$bidVolume", bar.BidVolume);
             AddNullable(insert, "$askVolume", bar.AskVolume);
-            if (insert.ExecuteNonQuery() == 0)
+            insertedBar = insert.ExecuteNonQuery() > 0;
+            if (!insertedBar)
             {
                 using var existing = connection.CreateCommand();
                 existing.Transaction = transaction;
@@ -3801,12 +3949,14 @@ public sealed partial class TradeFoundryDb
                 barId = existing.ExecuteScalar() as string ?? throw new InvalidOperationException("The existing bar could not be resolved after deduplication.");
             }
         }
+        if (!insertedBar && JournalHasBarImport(connection, transaction, journalId, barId)) return false;
         using var provenance = connection.CreateCommand();
         provenance.Transaction = transaction;
         provenance.CommandText = "INSERT OR IGNORE INTO bar_imports (import_batch_id, bar_id) VALUES ($batch, $bar)";
         provenance.Parameters.AddWithValue("$batch", batchId.ToString("D"));
         provenance.Parameters.AddWithValue("$bar", barId);
         provenance.ExecuteNonQuery();
+        return true;
     }
 
     private static void InsertDerivedTrade(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, PositionState state, string groupingPolicy, int sequence, string reviewKey, OrderLifecycleIndex orderLifecycles)

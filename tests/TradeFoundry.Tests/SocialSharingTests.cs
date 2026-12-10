@@ -295,6 +295,23 @@ public sealed class SocialSharingTests
     }
 
     [Fact]
+    public async Task TelegramRejectsTheBotItselfAsTheChat()
+    {
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/botgood:token/getMe" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"id":99,"is_bot":true,"username":"tf_bot"}}"""),
+            "/botgood:token/getChat" => Json(HttpStatusCode.OK, """{"ok":true,"result":{"id":99,"type":"private","username":"tf_bot"}}"""),
+            _ => Json(HttpStatusCode.Unauthorized, """{"ok":false,"error_code":401,"description":"Unauthorized"}""")
+        });
+        var client = new TelegramClient(new Factory(handler));
+        var account = SocialAccount.Empty(SocialPlatforms.Telegram) with { Handle = "@tf_bot" };
+
+        var rejected = await Assert.ThrowsAsync<SocialPlatformException>(() => client.VerifyAsync(account, "good:token", default));
+        Assert.Contains("the bot itself", rejected.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/getChatMember", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void SocialTablesFromBeforeTelegramAreRebuiltWithTheirRows()
     {
         using var directory = new TestDirectory();

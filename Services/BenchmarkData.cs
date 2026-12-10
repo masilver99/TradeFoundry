@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -29,12 +30,13 @@ public interface IBenchmarkDataProvider
 
 public sealed class YahooFinanceBenchmarkProvider : IBenchmarkDataProvider
 {
-    private readonly HttpClient _httpClient;
+    public const string ClientName = "YahooBenchmark";
+    private readonly IHttpClientFactory _httpClientFactory;
     private readonly BenchmarkOptions _options;
 
-    public YahooFinanceBenchmarkProvider(HttpClient httpClient, IOptions<BenchmarkOptions> options)
+    public YahooFinanceBenchmarkProvider(IHttpClientFactory httpClientFactory, IOptions<BenchmarkOptions> options)
     {
-        _httpClient = httpClient;
+        _httpClientFactory = httpClientFactory;
         _options = options.Value;
     }
 
@@ -47,10 +49,11 @@ public sealed class YahooFinanceBenchmarkProvider : IBenchmarkDataProvider
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.RequestTimeoutSeconds, 1, 60)));
 
+        using var httpClient = _httpClientFactory.CreateClient(ClientName);
         HttpResponseMessage response;
         try
         {
-            response = await _httpClient.GetAsync(sourceUri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            response = await httpClient.GetAsync(sourceUri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -185,6 +188,7 @@ public sealed class BenchmarkRefreshService
     private readonly IBenchmarkDataProvider _provider;
     private readonly BenchmarkOptions _options;
     private readonly ILogger<BenchmarkRefreshService> _logger;
+    private readonly ConcurrentDictionary<(Guid JournalId, string Symbol), byte> _queuedRefreshes = new();
 
     public BenchmarkRefreshService(TradeFoundryDb database, IBenchmarkDataProvider provider, IOptions<BenchmarkOptions> options, ILogger<BenchmarkRefreshService> logger)
     {
@@ -195,6 +199,28 @@ public sealed class BenchmarkRefreshService
     }
 
     public string DefaultSymbol => NormalizeSymbol(_options.DefaultSymbol);
+
+    /// <summary>Refreshes in the background so a stale cache never stalls a page view; duplicate queues for the same journal and symbol coalesce.</summary>
+    public void QueueRefresh(Guid journalId, IReadOnlyList<Trade> trades, string requestedSymbol)
+    {
+        var symbol = NormalizeSymbol(requestedSymbol);
+        if (!_queuedRefreshes.TryAdd((journalId, symbol), 0)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RefreshAsync(journalId, trades, symbol, force: false, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Background benchmark refresh failed for {Symbol}.", symbol);
+            }
+            finally
+            {
+                _queuedRefreshes.TryRemove((journalId, symbol), out _);
+            }
+        });
+    }
 
     public async Task<BenchmarkRefreshResult> RefreshAsync(Guid journalId, IReadOnlyList<Trade> trades, bool force, CancellationToken cancellationToken = default)
         => await RefreshAsync(journalId, trades, DefaultSymbol, force, cancellationToken);

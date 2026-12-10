@@ -425,7 +425,11 @@ public sealed class TelegramClient(IHttpClientFactory clients) : ISocialPlatform
         var chat = await Call(http, credential, "getChat", new() { ["chat_id"] = target }, cancellationToken,
             $"The bot can't see {target}. Add the bot to the channel or group as an administrator, then try again.");
         var chatId = SocialHttp.Required(chat, "id", Platform);
-        var member = await Call(http, credential, "getChatMember", new() { ["chat_id"] = chatId, ["user_id"] = SocialHttp.Required(bot, "id", Platform) }, cancellationToken);
+        var botId = SocialHttp.Required(bot, "id", Platform);
+        // getChat accepts the bot's own username, but a bot can't send messages to itself (Telegram answers 403).
+        if (chatId == botId)
+            throw new SocialPlatformException($"{target} is the bot itself. Enter the channel or group the bot posts to, such as @mychannel, or your numeric chat id.");
+        var member = await Call(http, credential, "getChatMember", new() { ["chat_id"] = chatId, ["user_id"] = botId }, cancellationToken);
         var status = member["status"]?.GetValue<string>();
         if (status is "left" or "kicked")
             throw new SocialPlatformException("The bot isn't a member of that chat. Add it, then try again.");

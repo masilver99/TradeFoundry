@@ -34,17 +34,18 @@ public class IndicatorsModel : PageModel
     public string? BenchmarkRefreshMessage { get; private set; }
     public JournalFilterScope? Filter { get; private set; }
 
-    public async Task<IActionResult> OnGetAsync(CancellationToken cancellationToken)
+    public IActionResult OnGet()
     {
         Journal = _database.GetJournal(JournalId);
         if (Journal is null) return NotFound();
 
         Filter = JournalFilterRequest.Resolve(HttpContext, Journal);
-        Overview = _database.GetOverview(JournalId, Filter.Filter);
+        // The page reads only the starting equity from the overview; the trades below carry the rest.
+        Overview = new JournalOverview { Journal = Journal, StartingEquity = _database.GetStartingEquity(JournalId) };
         var allTrades = _database.GetAllTrades(JournalId);
         Trades = Filter.Apply(allTrades);
-        var refresh = await _benchmarkRefresh.RefreshAsync(JournalId, allTrades, force: false, cancellationToken: cancellationToken);
-        if (refresh.Failed) BenchmarkRefreshMessage = $"{refresh.Message} Existing cached benchmark data was kept.";
+        // Refresh runs in the background so a stale cache cannot stall this view on a network call.
+        _benchmarkRefresh.QueueRefresh(JournalId, allTrades, _benchmarkRefresh.DefaultSymbol);
         OrderExecution = _orderExecution.Get(JournalId, Filter, Trades);
         AccountBalances = Filter.IsActive ? Array.Empty<AccountBalanceEvent>() : _database.GetAccountBalanceCheckpoints(JournalId);
         BenchmarkPoints = _database.GetBenchmarkPoints(JournalId, _benchmarkRefresh.DefaultSymbol);

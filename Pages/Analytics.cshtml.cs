@@ -125,29 +125,20 @@ public class AnalyticsModel : PageModel
         public decimal? AverageRating => RatedDayCount == 0 ? null : Math.Round((decimal)Days.Where(day => day.Rating.HasValue).Average(day => day.Rating!.Value), 1);
     }
 
-    public async Task<IActionResult> OnGetAsync(CancellationToken cancellationToken)
+    public IActionResult OnGet()
     {
         Journal = _database.GetJournal(JournalId);
         if (Journal is null) return NotFound();
 
         Filter = JournalFilterRequest.Resolve(HttpContext, Journal);
-        Overview = _database.GetOverview(JournalId, Filter.Filter);
+        // The page reads only the starting equity from the overview; the trades below carry the rest.
+        Overview = new JournalOverview { Journal = Journal, StartingEquity = _database.GetStartingEquity(JournalId) };
         // Benchmark caching follows the whole journal; the page itself shows only the filtered trades.
+        // Refresh runs in the background so a stale cache cannot stall this view on a network call.
         var allTrades = _database.GetAllTrades(JournalId);
         Trades = Filter.Apply(allTrades);
-        var benchmarkRefreshes = new List<(string Symbol, BenchmarkRefreshResult Result)>();
         foreach (var symbol in BenchmarkSymbolsForTrades(Trades))
-        {
-            var refresh = await _benchmarkRefresh.RefreshAsync(JournalId, allTrades, symbol, force: false, cancellationToken: cancellationToken);
-            benchmarkRefreshes.Add((symbol, refresh));
-        }
-
-        var benchmarkFailures = benchmarkRefreshes.Where(item => item.Result.Failed).ToArray();
-        if (benchmarkFailures.Length > 0)
-        {
-            BenchmarkRefreshMessage = string.Join(" ", benchmarkFailures.Select(item => $"{item.Symbol}: {item.Result.Message}"));
-            BenchmarkRefreshMessageKind = "warning";
-        }
+            _benchmarkRefresh.QueueRefresh(JournalId, allTrades, symbol);
 
         OrderExecution = _orderExecution.Get(JournalId, Filter, Trades);
         // Actual balance observations belong to the whole account, so a filtered view measures its trades from the starting balance.

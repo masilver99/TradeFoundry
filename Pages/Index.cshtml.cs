@@ -126,7 +126,7 @@ public class IndexModel : PageModel
             var journal = Journals.First(x => x.Id == selected.Value);
             Filter = JournalFilterRequest.Resolve(HttpContext, journal);
             Overview = _database.GetOverview(selected.Value, Filter.Filter);
-            FullEquityChart = ChartRenderer.Equity(_database.GetOverview(selected.Value, Filter.Filter, fullHistory: true).DailyPnl);
+            FullEquityChart = ChartRenderer.Equity(_database.GetOverview(selected.Value, Filter.Filter, fullHistory: true, includeDetailQueries: false).DailyPnl);
             Account = _accounts.GetSummary(selected.Value);
             GroupingPolicy = Overview.Journal.GroupingPolicy;
         }

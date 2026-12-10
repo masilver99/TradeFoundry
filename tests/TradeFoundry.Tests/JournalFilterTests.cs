@@ -272,6 +272,37 @@ public sealed class JournalFilterTests
         Assert.Equal("/journal/x/trades?symbol=MES&period=all&side=long", JournalFilterRequest.ClearDatesUrl(context.Request, JournalFilter.Parse("this-month", null, null, "long")));
     }
 
+    [Fact]
+    public void ApplyToOrders_keeps_only_events_inside_a_same_symbol_trade_window()
+    {
+        var scope = JournalFilter.Parse("custom", "2026-11-01", "2026-11-30", null).Scope(NewYork);
+        Assert.True(scope.IsActive);
+        static DateTimeOffset At(int hour, int minute) => new(2026, 11, 2, hour, minute, 0, TimeSpan.Zero);
+        static Trade Trade(string symbol, DateTimeOffset entry, DateTimeOffset exit) => new() { Symbol = symbol, EntryUtc = entry, ExitUtc = exit };
+        var trades = new[]
+        {
+            Trade("MES", At(15, 0), At(16, 0)),
+            Trade("MES", At(15, 30), At(16, 45)), // overlaps the first window and bridges to the next
+            Trade("MES", At(16, 30), At(17, 0)),
+            Trade("MNQ", At(18, 0), At(19, 0))
+        };
+        static OrderLifecycleEvent Order(string key, string symbol, DateTimeOffset at) => new("SIM", symbol, key, key, at, 0, "Filled", string.Empty);
+        var orders = new[]
+        {
+            Order("window-start", "MES", At(14, 59)),
+            Order("window-end", "MES", At(17, 1)),
+            Order("merged-gap", "mes", At(16, 15)),
+            Order("after-window", "MES", At(17, 15)),
+            Order("wrong-symbol", "MNQ", At(16, 35)),
+            Order("blank-in-window", string.Empty, At(18, 30)),
+            Order("blank-outside", string.Empty, At(17, 15))
+        };
+
+        var kept = scope.ApplyToOrders(orders, trades).Select(order => order.SourceKey).ToArray();
+
+        Assert.Equal(["window-start", "window-end", "merged-gap", "blank-in-window"], kept);
+    }
+
     private static void AssertFilter(TradeFoundryDb database, Journal journal, JournalFilter filter, int expectedCount, decimal expectedNet, int expectedOpen = 0)
     {
         var scope = filter.Scope(journal.TimeZone, new DateOnly(2026, 11, 11));

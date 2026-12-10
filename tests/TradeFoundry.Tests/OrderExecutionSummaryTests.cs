@@ -73,6 +73,37 @@ public sealed class OrderExecutionSummaryTests
         finally { DeleteDirectory(directory); }
     }
 
+    [Fact]
+    public void Lifecycle_events_come_back_in_lifecycle_order()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var (database, journal) = CreateFixture(directory);
+
+            var keys = database.GetOrderLifecycleEvents(journal.Id).Select(item => item.SourceKey).ToArray();
+
+            Assert.Equal(["order-a-1", "order-a-2", "order-a-3", "order-b-1", "order-b-2"], keys);
+        }
+        finally { DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public void Starting_equity_matches_the_overview_value()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var (database, journal) = CreateFixture(directory);
+            var funded = database.CreateJournal("Funded", "live", string.Empty, NewYork, "USD", "flat_to_flat", startingEquity: 2500m);
+
+            Assert.Equal(2500m, database.GetStartingEquity(funded.Id));
+            Assert.Equal(database.GetOverview(funded.Id).StartingEquity, database.GetStartingEquity(funded.Id));
+            Assert.Null(database.GetStartingEquity(journal.Id));
+        }
+        finally { DeleteDirectory(directory); }
+    }
+
     private static (TradeFoundryDb Database, Journal Journal) CreateFixture(string directory)
     {
         var database = new TradeFoundryDb(Options.Create(new StorageOptions { DataDirectory = directory, DatabaseFileName = "journal.db" }));

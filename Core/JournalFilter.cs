@@ -244,17 +244,52 @@ public sealed class JournalFilterScope
     private IReadOnlyList<T> ApplyToOrders<T>(IEnumerable<T> orders, IReadOnlyList<Trade> includedTrades, Func<T, string> symbolOf, Func<T, DateTimeOffset> eventUtcOf)
     {
         if (!IsActive) return orders as IReadOnlyList<T> ?? orders.ToArray();
+        // Merge each symbol's trade windows (plus one union over all windows for symbol-less
+        // orders) so an order is one binary search instead of a scan over every trade.
         var windows = includedTrades
-            .Select(trade => (Symbol: trade.Symbol, Start: trade.EntryUtc.AddMinutes(-1), End: (trade.ExitUtc ?? DateTimeOffset.MaxValue.AddDays(-1)).AddMinutes(1)))
+            .Select(trade => (Symbol: string.IsNullOrEmpty(trade.Symbol) ? string.Empty : trade.Symbol, Start: trade.EntryUtc.AddMinutes(-1), End: (trade.ExitUtc ?? DateTimeOffset.MaxValue.AddDays(-1)).AddMinutes(1)))
             .ToArray();
+        var bySymbol = windows
+            .GroupBy(window => window.Symbol, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => MergeWindows(group.Select(window => (window.Start, window.End))), StringComparer.OrdinalIgnoreCase);
+        var allWindows = MergeWindows(windows.Select(window => (window.Start, window.End)));
         return orders.Where(order =>
         {
             var eventUtc = eventUtcOf(order);
             var symbol = symbolOf(order);
-            return windows.Any(window =>
-                eventUtc >= window.Start && eventUtc <= window.End
-                && (string.IsNullOrEmpty(symbol) || string.Equals(symbol, window.Symbol, StringComparison.OrdinalIgnoreCase)));
+            var candidates = string.IsNullOrEmpty(symbol)
+                ? allWindows
+                : bySymbol.GetValueOrDefault(symbol) ?? Array.Empty<(DateTimeOffset Start, DateTimeOffset End)>();
+            return Contains(candidates, eventUtc);
         }).ToArray();
+    }
+
+    private static (DateTimeOffset Start, DateTimeOffset End)[] MergeWindows(IEnumerable<(DateTimeOffset Start, DateTimeOffset End)> source)
+    {
+        var merged = new List<(DateTimeOffset Start, DateTimeOffset End)>();
+        foreach (var window in source.OrderBy(window => window.Start).ThenBy(window => window.End))
+        {
+            if (merged.Count > 0 && window.Start <= merged[^1].End)
+            {
+                if (window.End > merged[^1].End) merged[^1] = (merged[^1].Start, window.End);
+            }
+            else merged.Add(window);
+        }
+        return merged.ToArray();
+    }
+
+    private static bool Contains((DateTimeOffset Start, DateTimeOffset End)[] windows, DateTimeOffset eventUtc)
+    {
+        var low = 0;
+        var high = windows.Length - 1;
+        var candidate = -1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            if (windows[middle].Start <= eventUtc) { candidate = middle; low = middle + 1; }
+            else high = middle - 1;
+        }
+        return candidate >= 0 && eventUtc <= windows[candidate].End;
     }
 
     public string PeriodLabel

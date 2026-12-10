@@ -212,13 +212,13 @@ WebApplication BuildApplication(bool firstStart)
     builder.Services.AddSingleton<DesktopUpdateNotice>();
     builder.Services.AddHostedService<McpHostedService>();
     builder.Services.AddHostedService<ImportFolderMonitor>(services => services.GetRequiredService<ImportFolderMonitor>());
-    builder.Services.AddHttpClient<YahooFinanceBenchmarkProvider>(client =>
+    builder.Services.AddHttpClient(YahooFinanceBenchmarkProvider.ClientName, client =>
     {
         client.DefaultRequestHeaders.UserAgent.ParseAdd("TradeFoundry/1.0 local benchmark refresh");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     });
-    builder.Services.AddScoped<IBenchmarkDataProvider>(services => services.GetRequiredService<YahooFinanceBenchmarkProvider>());
-    builder.Services.AddScoped<BenchmarkRefreshService>();
+    builder.Services.AddSingleton<IBenchmarkDataProvider, YahooFinanceBenchmarkProvider>();
+    builder.Services.AddSingleton<BenchmarkRefreshService>();
     builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
         .AddCookie(options =>
         {

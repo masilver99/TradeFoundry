@@ -311,8 +311,6 @@ public sealed partial class TradeFoundryDb
         {
             StampSchemaVersion(connection);
         }
-
-        VacuumIfNeeded();
     }
 
     private static void SeedInstrumentConfiguration(SqliteConnection connection)
@@ -441,6 +439,30 @@ public sealed partial class TradeFoundryDb
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
         using var reader = new StreamReader(gzip, Encoding.UTF8);
         return reader.ReadToEnd();
+    }
+
+    /// <summary>Runs the startup vacuum in the background so reclaiming pages never delays readiness; busy databases retry briefly.</summary>
+    public void QueueVacuumIfNeeded()
+    {
+        _ = Task.Run(async () =>
+        {
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                try
+                {
+                    VacuumIfNeeded();
+                    return;
+                }
+                catch (SqliteException) when (attempt < 11)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10));
+                }
+                catch (SqliteException)
+                {
+                    return;
+                }
+            }
+        });
     }
 
     /// <summary>Reclaims freed pages after large deletes; skipped while waste is immaterial so ordinary starts stay fast.</summary>

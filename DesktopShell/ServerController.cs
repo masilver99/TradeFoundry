@@ -23,7 +23,8 @@ internal sealed class ServerController : IDisposable
 {
     public const string ServerPathEnvironmentVariable = "TradeFoundryServerPath";
 
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(45);
+    // Generous because a large journal can spend minutes in one-time startup migrations before it can answer.
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(300);
     private static readonly TimeSpan GracefulStopTimeout = TimeSpan.FromSeconds(10);
     private const int LogLinesKept = 80;
 

@@ -122,7 +122,7 @@ public sealed class RawRecordStorageTests
     }
 
     [Fact]
-    public void Startup_vacuum_reclaims_pages_freed_by_large_deletes()
+    public async Task Queued_vacuum_reclaims_pages_freed_by_large_deletes()
     {
         var directory = NewDirectory();
         try
@@ -159,8 +159,14 @@ public sealed class RawRecordStorageTests
             Assert.True(freelistBefore >= 256, $"Freelist was {freelistBefore} pages.");
 
             database = NewDatabase(directory, journal.Id, out _);
+            database.QueueVacuumIfNeeded();
 
-            var freelistAfter = ScalarLong(database, "PRAGMA freelist_count");
+            var freelistAfter = freelistBefore;
+            for (var attempt = 0; attempt < 300 && freelistAfter >= freelistBefore / 10; attempt++)
+            {
+                await Task.Delay(100);
+                freelistAfter = ScalarLong(database, "PRAGMA freelist_count");
+            }
             Assert.True(freelistAfter < freelistBefore / 10, $"Freelist went from {freelistBefore} to {freelistAfter} pages.");
         }
         finally { DeleteDirectory(directory); }

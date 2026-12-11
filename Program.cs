@@ -246,6 +246,8 @@ WebApplication BuildApplication(bool firstStart)
     });
 
     var app = builder.Build();
+    // Reclaim freed pages in the background; a vacuum must never delay the server becoming ready.
+    app.Services.GetRequiredService<TradeFoundryDb>().QueueVacuumIfNeeded();
 
     // Configure the HTTP request pipeline.
     if (!app.Environment.IsDevelopment())
